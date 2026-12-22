@@ -11,6 +11,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
@@ -286,26 +287,38 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
     public void onInventoryClick(InventoryClickEvent e) {
         if (!(e.getWhoClicked() instanceof Player p)) return;
         String title = ChatColor.stripColor(e.getView().getTitle());
-        if (!title.startsWith("Settings: ")) return;
 
-        e.setCancelled(true);
-        ClaimManager.Claim c = editingClaim.get(p.getUniqueId());
-        if (c == null || e.getCurrentItem() == null || e.getCurrentItem().getItemMeta() == null) return;
+        if (title.contains("Claim Shop") || title.contains("Playtime") || title.startsWith("Settings: ")) {
+            e.setCancelled(true);
 
-        if (e.getSlot() == 31) {
-            p.closeInventory();
-            return;
+            if (!title.startsWith("Settings: ")) return;
+
+            ClaimManager.Claim c = editingClaim.get(p.getUniqueId());
+            if (c == null || e.getCurrentItem() == null || e.getCurrentItem().getItemMeta() == null) return;
+
+            if (e.getSlot() == 31) {
+                p.closeInventory();
+                return;
+            }
+
+            List<String> lore = e.getCurrentItem().getItemMeta().getLore();
+            if (lore == null || lore.isEmpty()) return;
+            String firstLine = ChatColor.stripColor(lore.get(0));
+            if (firstLine.startsWith("Flag: ")) {
+                String key = firstLine.replace("Flag: ", "").trim();
+                boolean current = c.settings.getOrDefault(key, false);
+                c.settings.put(key, !current);
+                claimManager.saveData();
+                SettingsGUI.open(this, p, c);
+            }
         }
+    }
 
-        List<String> lore = e.getCurrentItem().getItemMeta().getLore();
-        if (lore == null || lore.isEmpty()) return;
-        String firstLine = ChatColor.stripColor(lore.get(0));
-        if (firstLine.startsWith("Flag: ")) {
-            String key = firstLine.replace("Flag: ", "").trim();
-            boolean current = c.settings.getOrDefault(key, false);
-            c.settings.put(key, !current);
-            claimManager.saveData();
-            SettingsGUI.open(this, p, c);
+    @EventHandler
+    public void onInventoryDrag(InventoryDragEvent e) {
+        String title = ChatColor.stripColor(e.getView().getTitle());
+        if (title.contains("Claim Shop") || title.contains("Playtime") || title.startsWith("Settings: ")) {
+            e.setCancelled(true);
         }
     }
 
