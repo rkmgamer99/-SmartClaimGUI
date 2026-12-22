@@ -34,20 +34,35 @@ public class ClaimManager {
             this.maxZ = maxZ;
             this.tpLocation = tpLocation;
 
-            // Default settings
-            settings.put("pvp", false);
-            settings.put("build", false);
+            // Default settings (26 flags)
+            settings.put("block-break", false);
+            settings.put("block-place", false);
+            settings.put("special-block-break", false);
             settings.put("chests", false);
             settings.put("doors", false);
+            settings.put("gates", false);
+            settings.put("trapdoors", false);
+            settings.put("levers", false);
             settings.put("buttons", false);
-            settings.put("mob-griefing", false);
-            settings.put("explosions", false);
-            settings.put("fire-spread", false);
-            settings.put("item-drop", true);
-            settings.put("item-pickup", true);
-            settings.put("mobs", false);
-            settings.put("entry", true);
+            settings.put("redstone", false);
             settings.put("use", false);
+            settings.put("villager-trade", false);
+            settings.put("interact-entities", false);
+            settings.put("item-pickup", true);
+            settings.put("item-drop", true);
+            settings.put("armor-stands", false);
+            settings.put("item-frames", false);
+            settings.put("buckets", false);
+            settings.put("ender-pearl", true);
+            settings.put("chorus-fruit", false);
+            settings.put("frost-walker", false);
+            settings.put("vehicles", false);
+            settings.put("entry", true);
+            settings.put("pvp", false);
+            settings.put("explosions", false);
+            settings.put("mob-griefing", false);
+            settings.put("fire-spread", false);
+            settings.put("mobs", false);
         }
 
         public int area() {
@@ -78,7 +93,6 @@ public class ClaimManager {
     private final List<Claim> claims = new ArrayList<>();
     private final Map<UUID, Integer> playerBlocks = new HashMap<>();
 
-    // Selection & Resize Maps
     private final Map<UUID, Location> pos1 = new HashMap<>();
     private final Map<UUID, Location> pos2 = new HashMap<>();
     private final Map<UUID, Claim> resizingClaim = new HashMap<>();
@@ -253,7 +267,6 @@ public class ClaimManager {
         saveData();
     }
 
-    // ---- Selection & Resize Helpers ----
     public Location getPos1(UUID id) { return pos1.get(id); }
     public void setPos1(UUID id, Location loc) { pos1.put(id, loc); }
     public Location getPos2(UUID id) { return pos2.get(id); }
@@ -273,7 +286,6 @@ public class ClaimManager {
         resizeAnchor.remove(id);
     }
 
-    // ---- Save & Load (claims.yml) ----
     public void saveData() {
         dataConfig = new YamlConfiguration();
         for (Map.Entry<UUID, Integer> e : playerBlocks.entrySet()) {
