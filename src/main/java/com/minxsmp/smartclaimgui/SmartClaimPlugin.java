@@ -28,6 +28,7 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
     private final Map<UUID, String> lastClaimName = new HashMap<>();
     private final Map<UUID, BossBar> playerBars = new HashMap<>();
     private final Map<UUID, ClaimManager.Claim> editingClaim = new HashMap<>();
+    private final Map<UUID, Set<Location>> shownFakeBlocks = new HashMap<>();
 
     @Override
     public void onEnable() {
@@ -42,7 +43,6 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
             claimCmd.setTabCompleter(this);
         }
 
-        // PlaceholderAPI / TAB support
         if (Bukkit.getPluginManager().getPlugin("PlaceholderAPI") != null) {
             new SmartClaimExpansion(this).register();
             getLogger().info("SmartClaimGUI PlaceholderAPI expansion registered for TAB!");
@@ -79,14 +79,15 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
             return true;
         }
 
-        // /claim -> Instant 10x10 (100 blocks) claim (auto-name: claim-0, claim-1...)
+        // /claim -> Instant 10x10 (100 blocks) claim
         if (args.length == 0) {
             String res = claimManager.createInstant100BlockClaim(p.getUniqueId(), p.getLocation(), null);
             if (res.startsWith("CREATED:")) {
                 String name = res.substring(8);
+                clearFakeBlocks(p);
                 p.sendMessage(ChatColor.GREEN + "Claimed 10x10 (100 blocks) as " + ChatColor.YELLOW + name + ChatColor.GREEN + "!");
                 ClaimManager.Claim c = claimManager.getClaimByName(p.getUniqueId(), name);
-                if (c != null) showCorners(p, c, Material.GLOWSTONE);
+                if (c != null) showClaimBorder(p, c, p.getLocation().getBlockY());
             } else {
                 p.sendMessage(ChatColor.RED + res);
             }
@@ -263,6 +264,7 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
                     return true;
                 }
                 claimManager.deleteClaim(c);
+                clearFakeBlocks(p);
                 p.sendMessage(ChatColor.YELLOW + "Deleted claim " + ChatColor.WHITE + c.name + ChatColor.YELLOW + ".");
             }
 
@@ -354,35 +356,46 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
         if (e.getAction() != Action.RIGHT_CLICK_BLOCK || e.getClickedBlock() == null) return;
 
         Player p = e.getPlayer();
+        UUID id = p.getUniqueId();
         Material item = p.getInventory().getItemInMainHand().getType();
         Location loc = e.getClickedBlock().getLocation();
 
-        // STICK INSPECTION TOOL
+        // 1. STICK TOOL (Cancel selection / Hide border / Show border)
         if (item == Material.STICK) {
             e.setCancelled(true);
+
+            if (claimManager.getPos1(id) != null || claimManager.getResizingClaim(id) != null) {
+                claimManager.clearSelection(id);
+                clearFakeBlocks(p);
+                p.sendMessage(ChatColor.YELLOW + "Selection cancelled! Diamond block cleared.");
+                return;
+            }
+
             ClaimManager.Claim c = claimManager.getClaimAt(loc);
             if (c == null) {
-                p.sendMessage(ChatColor.GRAY + "This block is not claimed.");
+                clearFakeBlocks(p);
+                p.sendMessage(ChatColor.GRAY + "This block is not claimed. Visuals cleared.");
             } else {
+                clearFakeBlocks(p);
                 p.sendMessage(ChatColor.YELLOW + "Claim: " + ChatColor.WHITE + c.name
                         + ChatColor.GRAY + " | Owner: " + ChatColor.GREEN + claimManager.ownerName(c.owner)
                         + ChatColor.GRAY + " | Size: " + ChatColor.AQUA + c.area() + " blocks");
-                showCorners(p, c, Material.GLOWSTONE);
+                showClaimBorder(p, c, loc.getBlockY());
             }
             return;
         }
 
-        // GOLDEN SHOVEL CLAIM / RESIZE TOOL
+        // 2. GOLDEN SHOVEL TOOL (Diamond Block 1st corner + Glowstone/Gold border)
         if (item == Material.GOLDEN_SHOVEL) {
             e.setCancelled(true);
-            UUID id = p.getUniqueId();
 
             ClaimManager.Claim resizing = claimManager.getResizingClaim(id);
             if (resizing != null) {
                 String res = claimManager.resizeClaimTo(id, resizing, claimManager.getResizeAnchor(id), loc);
+                clearFakeBlocks(p);
                 if (res.startsWith("RESIZED:")) {
                     p.sendMessage(ChatColor.GREEN + "Claim " + resizing.name + " resized to " + resizing.area() + " blocks!");
-                    showCorners(p, resizing, Material.GLOWSTONE);
+                    showClaimBorder(p, resizing, loc.getBlockY());
                 } else {
                     p.sendMessage(ChatColor.RED + res);
                 }
@@ -391,27 +404,30 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
 
             ClaimManager.Claim existing = claimManager.getClaimAt(loc);
             if (existing != null && existing.owner.equals(id) && existing.isCorner(loc.getBlockX(), loc.getBlockZ())) {
+                clearFakeBlocks(p);
                 int oppX = (loc.getBlockX() == existing.minX) ? existing.maxX : existing.minX;
                 int oppZ = (loc.getBlockZ() == existing.minZ) ? existing.maxZ : existing.minZ;
                 Location anchor = new Location(loc.getWorld(), oppX, loc.getY(), oppZ);
                 claimManager.startResize(id, existing, anchor);
-                p.sendBlockChange(loc, Material.DIAMOND_BLOCK.createBlockData());
-                p.sendMessage(ChatColor.AQUA + "Resizing " + existing.name + "! Right-click the new corner position.");
+                sendFakeBlock(p, loc, Material.DIAMOND_BLOCK);
+                p.sendMessage(ChatColor.AQUA + "Resizing " + existing.name + "! Right-click the new corner (or use a Stick to cancel).");
                 return;
             }
 
             if (claimManager.getPos1(id) == null) {
+                clearFakeBlocks(p);
                 claimManager.setPos1(id, loc);
-                p.sendBlockChange(loc, Material.DIAMOND_BLOCK.createBlockData());
-                p.sendMessage(ChatColor.AQUA + "Corner 1 selected! Right-click Corner 2 to create claim.");
+                sendFakeBlock(p, loc, Material.DIAMOND_BLOCK);
+                p.sendMessage(ChatColor.AQUA + "Corner 1 selected! Right-click Corner 2 (or use a Stick to cancel).");
             } else {
                 claimManager.setPos2(id, loc);
                 String res = claimManager.createFromCorners(id, null);
+                clearFakeBlocks(p);
                 if (res.startsWith("CREATED:")) {
                     String name = res.substring(8);
                     p.sendMessage(ChatColor.GREEN + "Created claim " + ChatColor.YELLOW + name + ChatColor.GREEN + "!");
                     ClaimManager.Claim c = claimManager.getClaimByName(id, name);
-                    if (c != null) showCorners(p, c, Material.GLOWSTONE);
+                    if (c != null) showClaimBorder(p, c, loc.getBlockY());
                 } else {
                     p.sendMessage(ChatColor.RED + res);
                 }
@@ -513,20 +529,58 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
         UUID id = e.getPlayer().getUniqueId();
         lastClaimName.remove(id);
         editingClaim.remove(id);
+        shownFakeBlocks.remove(id);
         BossBar bar = playerBars.remove(id);
         if (bar != null) bar.removeAll();
     }
 
-    private void showCorners(Player p, ClaimManager.Claim c, Material mat) {
+    private void sendFakeBlock(Player p, Location loc, Material mat) {
+        Location blockLoc = loc.getBlock().getLocation();
+        p.sendBlockChange(blockLoc, mat.createBlockData());
+        shownFakeBlocks.computeIfAbsent(p.getUniqueId(), k -> new HashSet<>()).add(blockLoc);
+    }
+
+    private void clearFakeBlocks(Player p) {
+        Set<Location> blocks = shownFakeBlocks.remove(p.getUniqueId());
+        if (blocks == null) return;
+        for (Location loc : blocks) {
+            if (loc.getWorld() != null) {
+                p.sendBlockChange(loc, loc.getBlock().getBlockData());
+            }
+        }
+    }
+
+    private void showClaimBorder(Player p, ClaimManager.Claim c, int baseY) {
         World w = Bukkit.getWorld(c.world);
         if (w == null) return;
+
         int[][] corners = {
                 {c.minX, c.minZ}, {c.minX, c.maxZ},
                 {c.maxX, c.minZ}, {c.maxX, c.maxZ}
         };
         for (int[] pt : corners) {
-            int y = w.getHighestBlockYAt(pt[0], pt[1]);
-            p.sendBlockChange(new Location(w, pt[0], y, pt[1]), mat.createBlockData());
+            sendFakeBlock(p, findSurfaceBlock(w, pt[0], pt[1], baseY), Material.GLOWSTONE);
         }
+
+        int step = Math.max(2, (Math.max(c.maxX - c.minX, c.maxZ - c.minZ) > 30) ? 4 : 2);
+        for (int x = c.minX + 1; x < c.maxX; x += step) {
+            sendFakeBlock(p, findSurfaceBlock(w, x, c.minZ, baseY), Material.GOLD_BLOCK);
+            sendFakeBlock(p, findSurfaceBlock(w, x, c.maxZ, baseY), Material.GOLD_BLOCK);
+        }
+        for (int z = c.minZ + 1; z < c.maxZ; z += step) {
+            sendFakeBlock(p, findSurfaceBlock(w, c.minX, z, baseY), Material.GOLD_BLOCK);
+            sendFakeBlock(p, findSurfaceBlock(w, c.maxX, z, baseY), Material.GOLD_BLOCK);
+        }
+    }
+
+    private Location findSurfaceBlock(World w, int x, int z, int refY) {
+        int y = Math.min(w.getMaxHeight() - 1, Math.max(w.getMinHeight(), refY));
+        while (y > w.getMinHeight() && w.getBlockAt(x, y, z).getType().isAir()) {
+            y--;
+        }
+        while (y < w.getMaxHeight() - 1 && !w.getBlockAt(x, y + 1, z).getType().isAir()) {
+            y++;
+        }
+        return new Location(w, x, y, z);
     }
 }
