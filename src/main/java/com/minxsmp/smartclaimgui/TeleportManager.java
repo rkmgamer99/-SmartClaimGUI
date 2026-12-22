@@ -34,12 +34,11 @@ public class TeleportManager {
             @Override
             public void run() {
                 if (!player.isOnline()) {
-                    cancel(player.getUniqueId());
+                    TeleportManager.this.cancel(player.getUniqueId());
                     return;
                 }
 
                 if (remaining > 0) {
-                    // RTP-style "tang-tang" rising pitch sound
                     float pitch = 0.8f + (seconds - remaining) * 0.15f;
                     player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_PLING, 1.0f, Math.min(2.0f, pitch));
                     player.sendActionBar(Component.text("§eTeleporting to §a" + claim.name + " §ein §c" + remaining + "s§e... Don't move!"));
