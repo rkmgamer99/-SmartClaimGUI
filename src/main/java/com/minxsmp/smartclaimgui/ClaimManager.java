@@ -239,7 +239,7 @@ public class ClaimManager {
     public void saveData() {
         FileConfiguration cfg = new YamlConfiguration();
         List> blockList = new ArrayList<>();
-        for (var e : claimBlocks.entrySet()) {
+        for (Map.Entry<UUID, Integer> e : claimBlocks.entrySet()) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("uuid", e.getKey().toString());
             m.put("blocks", e.getValue());
