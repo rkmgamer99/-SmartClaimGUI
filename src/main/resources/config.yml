@@ -1,0 +1,74 @@
+starting-claim-blocks: 1000
+min-claim-size: 5
+chest-auto-claim: true
+
+naming:
+  allow-spaces: false
+  space-error: "&cSpaces are not allowed in claim names! Use format like: Trading_Hall"
+
+teleport:
+  warmup-seconds: 5
+  cancel-on-move: true
+
+bossbar:
+  enabled: true
+  color: YELLOW
+  duration-seconds: 3
+  format: "&e&l{claim}"
+
+effects:
+  enter-title: "&e&l{claim}"
+  enter-subtitle: "&7Protected Territory"
+  exit-title: "&6&lWilderness"
+  exit-subtitle: "&7You left {claim}"
+  particles-on-inspect: true
+
+flags:
+  explosions: false
+  fire-spread: false
+  mob-grief: false
+  pvp: false
+  containers: false
+  doors: false
+
+# /claim shop (Vault Money -> Claim Blocks)
+shop:
+  currency-symbol: "₹"
+  packs:
+    pack1:
+      name: "&a100 Claim Blocks"
+      blocks: 100
+      price: 1000
+      material: GRASS_BLOCK
+    pack2:
+      name: "&a500 Claim Blocks"
+      blocks: 500
+      price: 5000
+      material: MOSS_BLOCK
+    pack3:
+      name: "&e1,000 Claim Blocks"
+      blocks: 1000
+      price: 10000
+      material: GOLD_BLOCK
+    pack4:
+      name: "&b2,500 Claim Blocks"
+      blocks: 2500
+      price: 25000
+      material: DIAMOND_BLOCK
+    pack5:
+      name: "&d5,000 Claim Blocks"
+      blocks: 5000
+      price: 50000
+      material: NETHERITE_BLOCK
+
+# Infinite Playtime Rewards: 3h starter, then 12h, 24h, 36h... forever
+playtime:
+  first-milestone-hours: 3
+  interval-hours: 12
+  base-money: 2000
+  bonus-money-per-tier: 500
+  vote-key-command: "crates key give {player} vote 1"
+  rare-key-command: "crates key give {player} rare 1"
+  legendary-key-command: "crates key give {player} legendary 1"
+  rare-every-hours: 24
+  legendary-every-hours: 72
