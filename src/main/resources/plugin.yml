@@ -1,0 +1,33 @@
+name: SmartClaimGUI
+version: 1.0.0
+main: com.minxsmp.smartclaimgui.SmartClaimPlugin
+api-version: '1.21'
+softdepend: [PlaceholderAPI, Vault]
+
+commands:
+  claim:
+    description: Claim land, open GUI, shop, teleport, or rename
+    usage: /claim [name|tp|shop|settings|list|setname|setdescription]
+  unclaim:
+    description: Unclaim the land you are standing in
+    usage: /unclaim
+  deleteclaim:
+    description: Delete the claim you are standing in
+    usage: /deleteclaim
+  trust:
+    description: Trust a player in your current claim
+    usage: /trust <player>
+  untrust:
+    description: Remove trust from a player in your current claim
+    usage: /untrust <player>
+  claimban:
+    description: Ban a player from entering your claim
+    usage: /claimban <player>
+  acb:
+    description: Add claim blocks to a player (Admin)
+    usage: /acb <player> <amount>
+    permission: smartclaim.admin
+  playtime:
+    description: Open the Playtime Rewards GUI
+    aliases: [playtimerewards, ptrewards]
+    usage: /playtime
