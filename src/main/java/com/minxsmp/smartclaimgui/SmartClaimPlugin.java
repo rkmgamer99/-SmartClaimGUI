@@ -1,562 +1,368 @@
 package com.minxsmp.smartclaimgui;
 
-import net.kyori.adventure.text.Component;
-import net.kyori.adventure.title.Title;
-import net.milkbowl.vault.economy.Economy;
 import org.bukkit.*;
-import org.bukkit.block.Block;
 import org.bukkit.boss.BarColor;
 import org.bukkit.boss.BarStyle;
 import org.bukkit.boss.BossBar;
-import org.bukkit.command.Command;
-import org.bukkit.command.CommandSender;
+import org.bukkit.command.*;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
-import org.bukkit.event.block.BlockBreakEvent;
-import org.bukkit.event.block.BlockBurnEvent;
-import org.bukkit.event.block.BlockPlaceEvent;
-import org.bukkit.event.block.BlockSpreadEvent;
-import org.bukkit.event.entity.EntityChangeBlockEvent;
-import org.bukkit.event.entity.EntityDamageByEntityEvent;
-import org.bukkit.event.entity.EntityExplodeEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
-import org.bukkit.inventory.InventoryHolder;
-import org.bukkit.inventory.ItemStack;
-import org.bukkit.plugin.RegisteredServiceProvider;
+import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.plugin.java.JavaPlugin;
-import org.bukkit.scheduler.BukkitTask;
 
-import java.time.Duration;
 import java.util.*;
 
-public class SmartClaimPlugin extends JavaPlugin implements Listener {
+public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExecutor, TabCompleter {
 
-    private Economy economy;
     private ClaimManager claimManager;
-    private PlaytimeManager playtimeManager;
-    private TeleportManager teleportManager;
-    private ClaimGUI claimGUI;
-    private ClaimShopGUI claimShopGUI;
-
-    private final Map<UUID, ClaimManager.Claim> lastClaim = new HashMap<>();
-    private final Map<UUID, BossBar> bossBars = new HashMap<>();
-    private final Map<UUID, BukkitTask> bossBarTasks = new HashMap<>();
-    private final Map<UUID, ClaimManager.Claim> openGuiClaim = new HashMap<>();
+    private final Map<UUID, String> lastClaimName = new HashMap<>();
+    private final Map<UUID, BossBar> playerBars = new HashMap<>();
+    private final Map<UUID, ClaimManager.Claim> editingClaim = new HashMap<>();
 
     @Override
     public void onEnable() {
         saveDefaultConfig();
-        setupEconomy();
-
         this.claimManager = new ClaimManager(this);
-        this.playtimeManager = new PlaytimeManager(this);
-        this.teleportManager = new TeleportManager(this);
-        this.claimGUI = new ClaimGUI(this, claimManager);
-        this.claimShopGUI = new ClaimShopGUI(this, claimManager);
-
         getServer().getPluginManager().registerEvents(this, this);
 
-        if (Bukkit.getPluginManager().getPlugin("PlaceholderAPI") != null) {
-            new ClaimPlaceholder(this, claimManager, playtimeManager).register();
-            getLogger().info("PlaceholderAPI hooked! Use %smartclaim_name%, %smartclaim_owner%, %smartclaim_blocks%, %smartclaim_playtime%");
+        PluginCommand claimCmd = getCommand("claim");
+        if (claimCmd != null) {
+            claimCmd.setExecutor(this);
+            claimCmd.setTabCompleter(this);
         }
+        getLogger().info("SmartClaimGUI v2.0.0 enabled!");
     }
 
     @Override
     public void onDisable() {
-        bossBarTasks.values().forEach(BukkitTask::cancel);
-        bossBarTasks.clear();
-        bossBars.values().forEach(BossBar::removeAll);
-        bossBars.clear();
+        for (BossBar bar : playerBars.values()) bar.removeAll();
+        playerBars.clear();
         if (claimManager != null) claimManager.saveData();
-        if (playtimeManager != null) playtimeManager.saveData();
     }
 
-    private void setupEconomy() {
-        if (getServer().getPluginManager().getPlugin("Vault") == null) return;
-        RegisteredServiceProvider<Economy> rsp = getServer().getServicesManager().getRegistration(Economy.class);
-        if (rsp != null) {
-            this.economy = rsp.getProvider();
-        }
-    }
-
-    public Economy getEconomy() {
-        return economy;
+    public ClaimManager getClaimManager() {
+        return claimManager;
     }
 
     @Override
     public boolean onCommand(CommandSender sender, Command cmd, String label, String[] args) {
-        String name = cmd.getName().toLowerCase();
+        if (!(sender instanceof Player p)) {
+            sender.sendMessage("Only players can use this command.");
+            return true;
+        }
 
-        if (name.equals("acb")) {
-            if (!sender.hasPermission("smartclaim.admin") && !sender.isOp()) {
-                sender.sendMessage("§cNo permission.");
-                return true;
-            }
-            if (args.length < 2) {
-                sender.sendMessage("§eUsage: /acb <player> <amount>");
-                return true;
-            }
-            Player target = Bukkit.getPlayer(args[0]);
-            if (target == null) {
-                sender.sendMessage("§cPlayer not online.");
-                return true;
-            }
-            try {
-                int amt = Integer.parseInt(args[1]);
-                claimManager.addClaimBlocks(target.getUniqueId(), amt);
-                sender.sendMessage("§aAdded " + amt + " claim blocks to " + target.getName() + ".");
-                target.sendMessage("§aYou received §b" + amt + " §aclaim blocks!");
-            } catch (NumberFormatException e) {
-                sender.sendMessage("§cEnter a valid number.");
+        if (args.length == 0) {
+            String res = claimManager.createInstant100BlockClaim(p.getUniqueId(), p.getLocation(), null);
+            if (res.startsWith("CREATED:")) {
+                String name = res.substring(8);
+                p.sendMessage(ChatColor.GREEN + "Claimed 10x10 (100 blocks) as " + ChatColor.YELLOW + name + ChatColor.GREEN + "!");
+                ClaimManager.Claim c = claimManager.getClaimByName(p.getUniqueId(), name);
+                if (c != null) showCorners(p, c, Material.GLOWSTONE);
+            } else {
+                p.sendMessage(ChatColor.RED + res);
             }
             return true;
         }
 
-        if (!(sender instanceof Player player)) return true;
-
-        if (name.equals("playtime")) {
-            playtimeManager.openGUI(player, 0);
-            return true;
-        }
-
-        if (name.equals("claim")) {
-            if (args.length == 0) {
-                ClaimManager.Claim here = claimManager.getClaimAt(player.getLocation());
-                if (here != null) {
-                    openGuiClaim.put(player.getUniqueId(), here);
-                    claimGUI.openMain(player, here);
+        String sub = args[0].toLowerCase();
+        switch (sub) {
+            case "settings" -> {
+                ClaimManager.Claim target = (args.length >= 2)
+                        ? claimManager.getClaimByName(p.getUniqueId(), args[1])
+                        : claimManager.getClaimAt(p.getLocation());
+                if (target == null) {
+                    p.sendMessage(ChatColor.RED + "Stand inside your claim or use /claim settings <name>.");
                     return true;
                 }
-                String res = claimManager.createFromCorners(player.getUniqueId(), null);
-                if (res.startsWith("CREATED:")) {
-                    player.sendMessage("§aClaim created: §e" + res.substring(8));
+                if (!target.owner.equals(p.getUniqueId()) && !p.hasPermission("smartclaim.admin")) {
+                    p.sendMessage(ChatColor.RED + "You don't own this claim!");
+                    return true;
+                }
+                editingClaim.put(p.getUniqueId(), target);
+                SettingsGUI.open(this, p, target);
+            }
+            case "rename" -> {
+                if (args.length < 3) {
+                    p.sendMessage(ChatColor.YELLOW + "Usage: /claim rename <oldName> <newName>");
+                    return true;
+                }
+                String res = claimManager.renameClaim(p.getUniqueId(), args[1], args[2]);
+                if (res.startsWith("RENAMED:")) {
+                    p.sendMessage(ChatColor.GREEN + "Claim renamed to " + ChatColor.YELLOW + res.substring(8) + ChatColor.GREEN + "!");
                 } else {
-                    player.sendMessage("§e" + res);
-                    player.sendMessage("§7Commands: /claim <name> | /claim tp | /claim shop | /claim settings | /claim list");
-                }
-                return true;
-            }
-
-            String sub = args[0].toLowerCase();
-            switch (sub) {
-                case "shop" -> claimShopGUI.openShop(player);
-                case "tp" -> {
-                    ClaimManager.Claim target = null;
-                    if (args.length >= 2) {
-                        target = claimManager.getClaimByName(player.getUniqueId(), args[1]);
-                        if (target == null) target = claimManager.getAnyClaimByName(args[1]);
-                    } else {
-                        List<ClaimManager.Claim> mine = claimManager.getClaimsByOwner(player.getUniqueId());
-                        if (!mine.isEmpty()) target = mine.get(0);
-                    }
-                    if (target == null) {
-                        player.sendMessage("§cClaim not found! Use /claim tp <name>");
-                        return true;
-                    }
-                    teleportManager.startClaimTeleport(player, target);
-                }
-                case "settings" -> {
-                    ClaimManager.Claim here = claimManager.getClaimAt(player.getLocation());
-                    if (here == null) {
-                        player.sendMessage("§cStand inside a claim to open settings.");
-                        return true;
-                    }
-                    openGuiClaim.put(player.getUniqueId(), here);
-                    claimGUI.openSettings(player, here);
-                }
-                case "list" -> {
-                    List<ClaimManager.Claim> mine = claimManager.getClaimsByOwner(player.getUniqueId());
-                    player.sendMessage("§e§lYour Claims (" + mine.size() + ") §7| Remaining Blocks: §b" + claimManager.getRemainingBlocks(player.getUniqueId()));
-                    for (ClaimManager.Claim c : mine) {
-                        player.sendMessage("§e- " + c.name + " §7(" + c.area() + " blocks)");
-                    }
-                }
-                case "setname" -> {
-                    ClaimManager.Claim here = claimManager.getClaimAt(player.getLocation());
-                    if (here == null || !here.owner.equals(player.getUniqueId())) {
-                        player.sendMessage("§cStand inside your own claim.");
-                        return true;
-                    }
-                    if (args.length != 2) {
-                        player.sendMessage(color(getConfig().getString("naming.space-error",
-                                "&cSpaces are not allowed in claim names! Use format like: Trading_Hall")));
-                        return true;
-                    }
-                    String newName = args[1];
-                    if (!claimManager.isValidName(newName)) {
-                        player.sendMessage(color(getConfig().getString("naming.space-error",
-                                "&cSpaces are not allowed in claim names! Use format like: Trading_Hall")));
-                        return true;
-                    }
-                    here.name = newName;
-                    claimManager.saveData();
-                    player.sendMessage("§aClaim renamed to §e" + here.name + "§a!");
-                }
-                case "setdescription" -> {
-                    ClaimManager.Claim here = claimManager.getClaimAt(player.getLocation());
-                    if (here == null || !here.owner.equals(player.getUniqueId())) {
-                        player.sendMessage("§cStand inside your own claim.");
-                        return true;
-                    }
-                    if (args.length < 2) {
-                        player.sendMessage("§eUsage: /claim setdescription <text>");
-                        return true;
-                    }
-                    here.description = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
-                    claimManager.saveData();
-                    player.sendMessage("§aClaim description updated!");
-                }
-                default -> {
-                    // /claim <Custom_Name> (no spaces allowed)
-                    if (args.length > 1) {
-                        player.sendMessage(color(getConfig().getString("naming.space-error",
-                                "&cSpaces are not allowed in claim names! Use format like: Trading_Hall")));
-                        return true;
-                    }
-                    String res = claimManager.createFromCorners(player.getUniqueId(), args[0]);
-                    if (res.startsWith("CREATED:")) {
-                        player.sendMessage("§aClaim created: §e" + res.substring(8));
-                    } else {
-                        player.sendMessage("§c" + res);
-                    }
+                    p.sendMessage(ChatColor.RED + res);
                 }
             }
-            return true;
-        }
-
-        ClaimManager.Claim here = claimManager.getClaimAt(player.getLocation());
-        if (here == null || (!here.owner.equals(player.getUniqueId()) && !player.isOp())) {
-            player.sendMessage("§cYou must stand inside your own claim.");
-            return true;
-        }
-
-        switch (name) {
-            case "unclaim", "deleteclaim" -> {
-                claimManager.deleteClaim(here);
-                player.sendMessage("§cClaim §e" + here.name + " §cdeleted!");
+            case "info" -> {
+                ClaimManager.Claim c = claimManager.getClaimAt(p.getLocation());
+                if (c == null) {
+                    p.sendMessage(ChatColor.GRAY + "This area is not claimed.");
+                } else {
+                    p.sendMessage(ChatColor.GOLD + "--- Claim Info ---");
+                    p.sendMessage(ChatColor.YELLOW + "Name: " + ChatColor.WHITE + c.name);
+                    p.sendMessage(ChatColor.YELLOW + "Owner: " + ChatColor.GREEN + claimManager.ownerName(c.owner));
+                    p.sendMessage(ChatColor.YELLOW + "Size: " + ChatColor.AQUA + c.area() + " blocks");
+                }
+            }
+            case "list" -> {
+                List<ClaimManager.Claim> list = claimManager.getClaimsByOwner(p.getUniqueId());
+                if (list.isEmpty()) {
+                    p.sendMessage(ChatColor.GRAY + "You don't have any claims yet.");
+                } else {
+                    p.sendMessage(ChatColor.GOLD + "Your Claims (" + list.size() + "):");
+                    for (ClaimManager.Claim c : list) {
+                        p.sendMessage(ChatColor.YELLOW + "- " + c.name + ChatColor.GRAY + " (" + c.area() + " blocks)");
+                    }
+                }
             }
             case "trust" -> {
-                if (args.length < 1) { player.sendMessage("§eUsage: /trust <player>"); return true; }
-                Player t = Bukkit.getPlayer(args[0]);
-                if (t == null) { player.sendMessage("§cPlayer not online."); return true; }
-                here.trusted.add(t.getUniqueId());
+                if (args.length < 2) {
+                    p.sendMessage(ChatColor.YELLOW + "Usage: /claim trust <player>");
+                    return true;
+                }
+                ClaimManager.Claim c = claimManager.getClaimAt(p.getLocation());
+                if (c == null || !c.owner.equals(p.getUniqueId())) {
+                    p.sendMessage(ChatColor.RED + "Stand inside your own claim.");
+                    return true;
+                }
+                OfflinePlayer target = Bukkit.getOfflinePlayer(args[1]);
+                c.trusted.add(target.getUniqueId());
                 claimManager.saveData();
-                player.sendMessage("§aTrusted §e" + t.getName() + " §ain §e" + here.name + "§a.");
+                p.sendMessage(ChatColor.GREEN + "Trusted " + args[1] + " in " + c.name + ".");
             }
             case "untrust" -> {
-                if (args.length < 1) { player.sendMessage("§eUsage: /untrust <player>"); return true; }
-                Player t = Bukkit.getPlayer(args[0]);
-                if (t == null) { player.sendMessage("§cPlayer not online."); return true; }
-                here.trusted.remove(t.getUniqueId());
+                if (args.length < 2) {
+                    p.sendMessage(ChatColor.YELLOW + "Usage: /claim untrust <player>");
+                    return true;
+                }
+                ClaimManager.Claim c = claimManager.getClaimAt(p.getLocation());
+                if (c == null || !c.owner.equals(p.getUniqueId())) {
+                    p.sendMessage(ChatColor.RED + "Stand inside your own claim.");
+                    return true;
+                }
+                OfflinePlayer target = Bukkit.getOfflinePlayer(args[1]);
+                c.trusted.remove(target.getUniqueId());
                 claimManager.saveData();
-                player.sendMessage("§eUntrusted §f" + t.getName() + " §efrom §f" + here.name + "§e.");
+                p.sendMessage(ChatColor.YELLOW + "Untrusted " + args[1] + " from " + c.name + ".");
             }
-            case "claimban" -> {
-                if (args.length < 1) { player.sendMessage("§eUsage: /claimban <player>"); return true; }
-                Player t = Bukkit.getPlayer(args[0]);
-                if (t == null) { player.sendMessage("§cPlayer not online."); return true; }
-                here.banned.add(t.getUniqueId());
+            case "settp" -> {
+                ClaimManager.Claim c = claimManager.getClaimAt(p.getLocation());
+                if (c == null || !c.owner.equals(p.getUniqueId())) {
+                    p.sendMessage(ChatColor.RED + "Stand inside your own claim.");
+                    return true;
+                }
+                c.tpLocation = p.getLocation();
                 claimManager.saveData();
-                player.sendMessage("§cBanned §e" + t.getName() + " §cfrom §e" + here.name + "§c.");
+                p.sendMessage(ChatColor.GREEN + "Claim teleport point updated for " + c.name + "!");
+            }
+            default -> {
+                p.sendMessage(ChatColor.GOLD + "SmartClaimGUI Commands:");
+                p.sendMessage(ChatColor.YELLOW + "/claim" + ChatColor.GRAY + " - Instant 10x10 (100 blocks) claim");
+                p.sendMessage(ChatColor.YELLOW + "/claim settings [name]" + ChatColor.GRAY + " - Open settings GUI");
+                p.sendMessage(ChatColor.YELLOW + "/claim rename <old> <new>" + ChatColor.GRAY + " - Rename a claim");
+                p.sendMessage(ChatColor.YELLOW + "/claim info" + ChatColor.GRAY + " - View claim info");
+                p.sendMessage(ChatColor.YELLOW + "/claim list" + ChatColor.GRAY + " - List your claims");
+                p.sendMessage(ChatColor.YELLOW + "/claim trust/untrust <player>" + ChatColor.GRAY + " - Manage trust");
+                p.sendMessage(ChatColor.YELLOW + "/claim settp" + ChatColor.GRAY + " - Set claim teleport");
             }
         }
         return true;
     }
 
-    @EventHandler
-    public void onMove(PlayerMoveEvent event) {
-        Player p = event.getPlayer();
-        if (event.getTo() == null) return;
-        teleportManager.checkMoveCancel(p, event.getTo());
-
-        if (event.getFrom().getBlockX() == event.getTo().getBlockX()
-                && event.getFrom().getBlockZ() == event.getTo().getBlockZ()) {
-            return;
+    @Override
+    public List<String> onTabComplete(CommandSender sender, Command cmd, String alias, String[] args) {
+        if (!(sender instanceof Player p)) return List.of();
+        if (args.length == 1) {
+            List<String> subs = List.of("settings", "rename", "info", "list", "trust", "untrust", "settp", "help");
+            String start = args[0].toLowerCase();
+            return subs.stream().filter(s -> s.startsWith(start)).toList();
         }
-
-        ClaimManager.Claim prev = lastClaim.get(p.getUniqueId());
-        ClaimManager.Claim curr = claimManager.getClaimAt(event.getTo());
-
-        if (curr != null && curr.banned.contains(p.getUniqueId()) && !p.isOp()) {
-            event.setCancelled(true);
-            p.sendActionBar(Component.text("§cYou are banned from " + curr.name + "!"));
-            return;
+        if (args.length == 2 && (args[0].equalsIgnoreCase("settings") || args[0].equalsIgnoreCase("rename"))) {
+            String start = args[1].toLowerCase();
+            return claimManager.getClaimsByOwner(p.getUniqueId()).stream()
+                    .map(c -> c.name)
+                    .filter(n -> n.toLowerCase().startsWith(start))
+                    .toList();
         }
-
-        if (prev == curr) return;
-        lastClaim.put(p.getUniqueId(), curr);
-
-        if (curr != null) {
-            String title = color(getConfig().getString("effects.enter-title", "&e&l{claim}").replace("{claim}", curr.name));
-            String sub = color(getConfig().getString("effects.enter-subtitle", "&7Protected Territory").replace("{claim}", curr.name));
-            p.showTitle(Title.title(
-                    Component.text(title),
-                    Component.text(sub),
-                    Title.Times.times(Duration.ofMillis(200), Duration.ofSeconds(2), Duration.ofMillis(400))
-            ));
-            p.playSound(p.getLocation(), Sound.BLOCK_NOTE_BLOCK_CHIME, 1.0f, 1.4f);
-
-            showTemporaryBossBar(p, curr.name);
-        } else if (prev != null) {
-            String title = color(getConfig().getString("effects.exit-title", "&6&lWilderness").replace("{claim}", prev.name));
-            String sub = color(getConfig().getString("effects.exit-subtitle", "&7You left {claim}").replace("{claim}", prev.name));
-            p.showTitle(Title.title(
-                    Component.text(title),
-                    Component.text(sub),
-                    Title.Times.times(Duration.ofMillis(150), Duration.ofSeconds(1), Duration.ofMillis(350))
-            ));
-            p.playSound(p.getLocation(), Sound.UI_BUTTON_CLICK, 0.8f, 0.8f);
-            clearBossBar(p.getUniqueId());
-        }
-    }
-
-    private void showTemporaryBossBar(Player p, String claimName) {
-        if (!getConfig().getBoolean("bossbar.enabled", true)) return;
-        clearBossBar(p.getUniqueId());
-
-        BarColor barColor;
-        try {
-            barColor = BarColor.valueOf(getConfig().getString("bossbar.color", "YELLOW").toUpperCase());
-        } catch (IllegalArgumentException e) {
-            barColor = BarColor.YELLOW;
-        }
-
-        String text = color(getConfig().getString("bossbar.format", "&e&l{claim}").replace("{claim}", claimName));
-        BossBar bar = Bukkit.createBossBar(text, barColor, BarStyle.SOLID);
-        bar.addPlayer(p);
-        bossBars.put(p.getUniqueId(), bar);
-
-        int durationSec = Math.max(1, getConfig().getInt("bossbar.duration-seconds", 3));
-        BukkitTask task = Bukkit.getScheduler().runTaskLater(this, () -> clearBossBar(p.getUniqueId()), durationSec * 20L);
-        bossBarTasks.put(p.getUniqueId(), task);
-    }
-
-    private void clearBossBar(UUID id) {
-        BukkitTask oldTask = bossBarTasks.remove(id);
-        if (oldTask != null) oldTask.cancel();
-        BossBar oldBar = bossBars.remove(id);
-        if (oldBar != null) oldBar.removeAll();
+        return List.of();
     }
 
     @EventHandler
-    public void onInteract(PlayerInteractEvent event) {
-        Player p = event.getPlayer();
-        Block block = event.getClickedBlock();
-        ItemStack item = event.getItem();
+    public void onInteract(PlayerInteractEvent e) {
+        if (e.getHand() != EquipmentSlot.HAND) return;
+        if (e.getAction() != Action.RIGHT_CLICK_BLOCK || e.getClickedBlock() == null) return;
 
-        if (item != null && block != null) {
-            if (item.getType() == Material.GOLDEN_SHOVEL) {
-                Location loc = block.getLocation();
-                if (event.getAction() == Action.LEFT_CLICK_BLOCK) {
-                    claimManager.setPos1(p.getUniqueId(), loc);
-                    p.sendMessage("§aCorner 1 set! Now right-click the opposite corner.");
-                    event.setCancelled(true);
-                    return;
-                } else if (event.getAction() == Action.RIGHT_CLICK_BLOCK) {
-                    claimManager.setPos2(p.getUniqueId(), loc);
-                    p.sendMessage("§aCorner 2 set! Run §e/claim <Name> §ato create (no spaces).");
-                    event.setCancelled(true);
-                    return;
-                }
-            } else if (item.getType() == Material.STICK && event.getAction() == Action.RIGHT_CLICK_BLOCK) {
-                ClaimManager.Claim c = claimManager.getClaimAt(block.getLocation());
-                if (c == null) {
-                    p.sendMessage("§7Wilderness (unclaimed).");
+        Player p = e.getPlayer();
+        Material item = p.getInventory().getItemInMainHand().getType();
+        Location loc = e.getClickedBlock().getLocation();
+
+        // 1. STICK INSPECTION TOOL
+        if (item == Material.STICK) {
+            e.setCancelled(true);
+            ClaimManager.Claim c = claimManager.getClaimAt(loc);
+            if (c == null) {
+                p.sendMessage(ChatColor.GRAY + "This block is not claimed.");
+            } else {
+                p.sendMessage(ChatColor.YELLOW + "Claim: " + ChatColor.WHITE + c.name
+                        + ChatColor.GRAY + " | Owner: " + ChatColor.GREEN + claimManager.ownerName(c.owner)
+                        + ChatColor.GRAY + " | Size: " + ChatColor.AQUA + c.area() + " blocks");
+                showCorners(p, c, Material.GLOWSTONE);
+            }
+            return;
+        }
+
+        // 2. GOLDEN SHOVEL CLAIM / RESIZE TOOL
+        if (item == Material.GOLDEN_SHOVEL) {
+            e.setCancelled(true);
+            UUID id = p.getUniqueId();
+
+            // Finish resizing if active
+            ClaimManager.Claim resizing = claimManager.getResizingClaim(id);
+            if (resizing != null) {
+                String res = claimManager.resizeClaimTo(id, resizing, claimManager.getResizeAnchor(id), loc);
+                if (res.startsWith("RESIZED:")) {
+                    p.sendMessage(ChatColor.GREEN + "Claim " + resizing.name + " resized to " + resizing.area() + " blocks!");
+                    showCorners(p, resizing, Material.GLOWSTONE);
                 } else {
-                    p.sendMessage("§eClaim: §f" + c.name + " §7| Owner: §a" + claimManager.ownerName(c.owner));
-                    if (getConfig().getBoolean("effects.particles-on-inspect", true)) {
-                        spawnBorderParticles(p, c);
-                    }
+                    p.sendMessage(ChatColor.RED + res);
                 }
                 return;
             }
-        }
 
-        if (block != null && event.getAction() == Action.RIGHT_CLICK_BLOCK) {
-            ClaimManager.Claim c = claimManager.getClaimAt(block.getLocation());
-            if (c != null && !canBuild(p, c)) {
-                if (block.getState() instanceof InventoryHolder && !c.settings.getOrDefault("containers", false)) {
-                    event.setCancelled(true);
-                    p.sendActionBar(Component.text("§cContainers are protected in " + c.name));
-                } else if (block.getType().name().contains("DOOR") || block.getType().name().contains("GATE")) {
-                    if (!c.settings.getOrDefault("doors", false)) {
-                        event.setCancelled(true);
-                        p.sendActionBar(Component.text("§cDoors are protected in " + c.name));
-                    }
-                }
-            }
-        }
-    }
-
-    @EventHandler
-    public void onPlace(BlockPlaceEvent event) {
-        Player p = event.getPlayer();
-        Location loc = event.getBlock().getLocation();
-        if (event.getBlock().getType() == Material.CHEST && getConfig().getBoolean("chest-auto-claim", true)) {
-            if (claimManager.createChestClaim(p.getUniqueId(), loc)) {
-                p.sendMessage("§aAuto-claim created around your chest!");
+            // Start resizing if right-clicking a corner of own claim
+            ClaimManager.Claim existing = claimManager.getClaimAt(loc);
+            if (existing != null && existing.owner.equals(id) && existing.isCorner(loc.getBlockX(), loc.getBlockZ())) {
+                int oppX = (loc.getBlockX() == existing.minX) ? existing.maxX : existing.minX;
+                int oppZ = (loc.getBlockZ() == existing.minZ) ? existing.maxZ : existing.minZ;
+                Location anchor = new Location(loc.getWorld(), oppX, loc.getY(), oppZ);
+                claimManager.startResize(id, existing, anchor);
+                p.sendBlockChange(loc, Material.DIAMOND_BLOCK.createBlockData());
+                p.sendMessage(ChatColor.AQUA + "Resizing " + existing.name + "! Right-click the new corner position.");
                 return;
             }
-        }
-        ClaimManager.Claim c = claimManager.getClaimAt(loc);
-        if (c != null && !canBuild(p, c)) {
-            event.setCancelled(true);
-            p.sendActionBar(Component.text("§cProtected by " + c.name));
-        }
-    }
 
-    @EventHandler
-    public void onBreak(BlockBreakEvent event) {
-        ClaimManager.Claim c = claimManager.getClaimAt(event.getBlock().getLocation());
-        if (c != null && !canBuild(event.getPlayer(), c)) {
-            event.setCancelled(true);
-            event.getPlayer().sendActionBar(Component.text("§cProtected by " + c.name));
-        }
-    }
-
-    @EventHandler
-    public void onExplode(EntityExplodeEvent event) {
-        event.blockList().removeIf(b -> {
-            ClaimManager.Claim c = claimManager.getClaimAt(b.getLocation());
-            return c != null && !c.settings.getOrDefault("explosions", false);
-        });
-    }
-
-    @EventHandler
-    public void onFireBurn(BlockBurnEvent event) {
-        ClaimManager.Claim c = claimManager.getClaimAt(event.getBlock().getLocation());
-        if (c != null && !c.settings.getOrDefault("fire-spread", false)) event.setCancelled(true);
-    }
-
-    @EventHandler
-    public void onFireSpread(BlockSpreadEvent event) {
-        if (event.getSource().getType() == Material.FIRE) {
-            ClaimManager.Claim c = claimManager.getClaimAt(event.getBlock().getLocation());
-            if (c != null && !c.settings.getOrDefault("fire-spread", false)) event.setCancelled(true);
-        }
-    }
-
-    @EventHandler
-    public void onMobGrief(EntityChangeBlockEvent event) {
-        if (!(event.getEntity() instanceof Player)) {
-            ClaimManager.Claim c = claimManager.getClaimAt(event.getBlock().getLocation());
-            if (c != null && !c.settings.getOrDefault("mob-grief", false)) event.setCancelled(true);
-        }
-    }
-
-    @EventHandler
-    public void onPvp(EntityDamageByEntityEvent event) {
-        if (event.getEntity() instanceof Player victim && event.getDamager() instanceof Player) {
-            ClaimManager.Claim c = claimManager.getClaimAt(victim.getLocation());
-            if (c != null && !c.settings.getOrDefault("pvp", false)) {
-                event.setCancelled(true);
-            }
-        }
-    }
-
-    @EventHandler
-    public void onGuiClick(InventoryClickEvent event) {
-        if (!(event.getWhoClicked() instanceof Player player)) return;
-        String title = ChatColor.stripColor(event.getView().getTitle());
-
-        if (title.startsWith(PlaytimeManager.GUI_PREFIX)) {
-            event.setCancelled(true);
-            playtimeManager.handleClick(player, event.getRawSlot());
-            return;
-        }
-        if (title.equals(ClaimShopGUI.SHOP_TITLE)) {
-            event.setCancelled(true);
-            claimShopGUI.handleShopClick(player, event.getRawSlot());
-            return;
-        }
-        if (title.equals(ClaimShopGUI.CONFIRM_TITLE)) {
-            event.setCancelled(true);
-            claimShopGUI.handleConfirmClick(player, event.getRawSlot());
-            return;
-        }
-
-        ClaimManager.Claim claim = openGuiClaim.get(player.getUniqueId());
-        if (claim == null) return;
-
-        if (title.equals(ClaimGUI.MAIN_TITLE)) {
-            event.setCancelled(true);
-            switch (event.getRawSlot()) {
-                case 10 -> claimGUI.openSettings(player, claim);
-                case 11 -> claimGUI.openMembers(player, claim);
-                case 12 -> claimGUI.openBans(player, claim);
-                case 14 -> { player.closeInventory(); teleportManager.startClaimTeleport(player, claim); }
-                case 16 -> {
-                    if (claim.owner.equals(player.getUniqueId()) || player.isOp()) {
-                        claimManager.deleteClaim(claim);
-                        player.closeInventory();
-                        player.sendMessage("§cClaim §e" + claim.name + " §cdeleted!");
-                    }
-                }
-                case 22 -> claimShopGUI.openShop(player);
-            }
-        } else if (title.equals(ClaimGUI.SETTINGS_TITLE)) {
-            event.setCancelled(true);
-            if (event.getRawSlot() == 18) { claimGUI.openMain(player, claim); return; }
-            if (event.getRawSlot() == 22) { player.closeInventory(); return; }
-            if (!claim.owner.equals(player.getUniqueId()) && !player.isOp()) return;
-
-            if (event.getRawSlot() == 26) {
-                claimManager.applySettingsToAll(claim.owner, claim.settings);
-                player.sendMessage("§aApplied settings to all your claims!");
-                player.playSound(player.getLocation(), Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 1.0f, 1.3f);
-                return;
-            }
-            ItemStack clicked = event.getCurrentItem();
-            if (clicked != null && clicked.hasItemMeta()) {
-                String key = ChatColor.stripColor(clicked.getItemMeta().getDisplayName());
-                if (claim.settings.containsKey(key)) {
-                    claim.settings.put(key, !claim.settings.get(key));
-                    claimManager.saveData();
-                    player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 0.9f, 1.2f);
-                    claimGUI.openSettings(player, claim);
+            // Normal 2-corner claim creation
+            if (claimManager.getPos1(id) == null) {
+                claimManager.setPos1(id, loc);
+                p.sendBlockChange(loc, Material.DIAMOND_BLOCK.createBlockData());
+                p.sendMessage(ChatColor.AQUA + "Corner 1 selected! Right-click Corner 2 to create claim.");
+            } else {
+                claimManager.setPos2(id, loc);
+                String res = claimManager.createFromCorners(id, null);
+                if (res.startsWith("CREATED:")) {
+                    String name = res.substring(8);
+                    p.sendMessage(ChatColor.GREEN + "Created claim " + ChatColor.YELLOW + name + ChatColor.GREEN + "!");
+                    ClaimManager.Claim c = claimManager.getClaimByName(id, name);
+                    if (c != null) showCorners(p, c, Material.GLOWSTONE);
+                } else {
+                    p.sendMessage(ChatColor.RED + res);
                 }
             }
-        } else if (title.equals(ClaimGUI.MEMBERS_TITLE) || title.equals(ClaimGUI.BANS_TITLE)) {
-            event.setCancelled(true);
-            if (event.getRawSlot() == 18) claimGUI.openMain(player, claim);
-            else if (event.getRawSlot() == 22) player.closeInventory();
         }
     }
 
     @EventHandler
-    public void onQuit(PlayerQuitEvent event) {
-        UUID id = event.getPlayer().getUniqueId();
-        teleportManager.cancel(id);
-        lastClaim.remove(id);
-        openGuiClaim.remove(id);
-        clearBossBar(id);
+    public void onInventoryClick(InventoryClickEvent e) {
+        if (!(e.getWhoClicked() instanceof Player p)) return;
+        String title = ChatColor.stripColor(e.getView().getTitle());
+        if (!title.startsWith("Settings: ")) return;
+
+        e.setCancelled(true);
+        ClaimManager.Claim c = editingClaim.get(p.getUniqueId());
+        if (c == null || e.getCurrentItem() == null || e.getCurrentItem().getItemMeta() == null) return;
+
+        if (e.getSlot() == 31) {
+            p.closeInventory();
+            return;
+        }
+
+        List<String> lore = e.getCurrentItem().getItemMeta().getLore();
+        if (lore == null || lore.isEmpty()) return;
+        String firstLine = ChatColor.stripColor(lore.get(0));
+        if (firstLine.startsWith("Flag: ")) {
+            String key = firstLine.replace("Flag: ", "").trim();
+            boolean current = c.settings.getOrDefault(key, false);
+            c.settings.put(key, !current);
+            claimManager.saveData();
+            SettingsGUI.open(this, p, c);
+        }
     }
 
-    private boolean canBuild(Player p, ClaimManager.Claim c) {
-        return p.isOp() || c.owner.equals(p.getUniqueId()) || c.trusted.contains(p.getUniqueId());
+    @EventHandler
+    public void onMove(PlayerMoveEvent e) {
+        if (e.getTo() == null) return;
+        if (e.getFrom().getBlockX() == e.getTo().getBlockX() && e.getFrom().getBlockZ() == e.getTo().getBlockZ()) return;
+
+        Player p = e.getPlayer();
+        UUID id = p.getUniqueId();
+        ClaimManager.Claim c = claimManager.getClaimAt(e.getTo());
+        String currentName = (c != null) ? c.name : "";
+        String prevName = lastClaimName.getOrDefault(id, "");
+
+        if (!currentName.equals(prevName)) {
+            lastClaimName.put(id, currentName);
+            BossBar bar = playerBars.get(id);
+
+            if (c != null) {
+                String owner = claimManager.ownerName(c.owner);
+                String barText = ChatColor.translateAlternateColorCodes('&',
+                        getConfig().getString("visuals.bossbar-text", "&e{claim} &7| &fOwner: &a{owner} &7| &b{area} Blocks")
+                                .replace("{claim}", c.name)
+                                .replace("{owner}", owner)
+                                .replace("{area}", String.valueOf(c.area())));
+
+                if (bar == null) {
+                    bar = Bukkit.createBossBar(barText, BarColor.YELLOW, BarStyle.SOLID);
+                    bar.addPlayer(p);
+                    playerBars.put(id, bar);
+                } else {
+                    bar.setTitle(barText);
+                    bar.setVisible(true);
+                }
+
+                String t = ChatColor.translateAlternateColorCodes('&',
+                        getConfig().getString("visuals.enter-title", "&e&l{claim}").replace("{claim}", c.name));
+                String sub = ChatColor.translateAlternateColorCodes('&',
+                        getConfig().getString("visuals.enter-subtitle", "&fOwner: &a{owner} &7| &b{area} Blocks")
+                                .replace("{owner}", owner)
+                                .replace("{area}", String.valueOf(c.area())));
+                p.sendTitle(t, sub, 5, 35, 10);
+
+                String soundName = getConfig().getString("visuals.enter-sound", "ENTITY_EXPERIENCE_ORB_PICKUP");
+                try {
+                    p.playSound(p.getLocation(), Sound.valueOf(soundName), 0.8f, 1.0f);
+                } catch (Exception ignored) {}
+            } else if (bar != null) {
+                bar.setVisible(false);
+            }
+        }
     }
 
-    private void spawnBorderParticles(Player p, ClaimManager.Claim c) {
+    @EventHandler
+    public void onQuit(PlayerQuitEvent e) {
+        UUID id = e.getPlayer().getUniqueId();
+        lastClaimName.remove(id);
+        editingClaim.remove(id);
+        BossBar bar = playerBars.remove(id);
+        if (bar != null) bar.removeAll();
+    }
+
+    private void showCorners(Player p, ClaimManager.Claim c, Material mat) {
         World w = Bukkit.getWorld(c.world);
         if (w == null) return;
-        double y = p.getLocation().getY() + 1.0;
-        for (int x = c.minX; x <= c.maxX; x += 2) {
-            p.spawnParticle(Particle.HAPPY_VILLAGER, x, y, c.minZ, 1);
-            p.spawnParticle(Particle.HAPPY_VILLAGER, x, y, c.maxZ, 1);
+        int[][] corners = {
+                {c.minX, c.minZ}, {c.minX, c.maxZ},
+                {c.maxX, c.minZ}, {c.maxX, c.maxZ}
+        };
+        for (int[] pt : corners) {
+            int y = w.getHighestBlockYAt(pt[0], pt[1]);
+            p.sendBlockChange(new Location(w, pt[0], y, pt[1]), mat.createBlockData());
         }
-        for (int z = c.minZ; z <= c.maxZ; z += 2) {
-            p.spawnParticle(Particle.HAPPY_VILLAGER, c.minX, y, z, 1);
-            p.spawnParticle(Particle.HAPPY_VILLAGER, c.maxX, y, z, 1);
-        }
-    }
-
-    private String color(String s) {
-        return ChatColor.translateAlternateColorCodes('&', s);
     }
 }
