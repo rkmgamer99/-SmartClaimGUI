@@ -4,6 +4,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.World;
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 
@@ -13,63 +14,75 @@ import java.util.*;
 
 public class ClaimManager {
 
-    public static final List<String> ALL_FLAGS = List.of(
-            "explosions", "fire-spread", "mob-grief", "pvp",
-            "containers", "doors", "buttons-levers",
-            "block-break", "block-place", "villager-trading",
-            "spawners", "item-frames", "ender-pearl"
-    );
-
     public static class Claim {
-        public UUID owner;
         public String name;
-        public String description;
+        public UUID owner;
         public String world;
         public int minX, maxX, minZ, maxZ;
         public Location tpLocation;
-        public final Set<UUID> trusted = new HashSet<>();
-        public final Set<UUID> banned = new HashSet<>();
-        public final Map<String, Boolean> settings = new LinkedHashMap<>();
+        public Set<UUID> trusted = new HashSet<>();
+        public Set<UUID> banned = new HashSet<>();
+        public Map<String, Boolean> settings = new HashMap<>();
 
-        public Claim(UUID owner, String name, String world, int minX, int maxX, int minZ, int maxZ, Location tpLocation) {
-            this.owner = owner;
+        public Claim(String name, UUID owner, String world, int minX, int maxX, int minZ, int maxZ, Location tpLocation) {
             this.name = name;
-            this.description = "Protected Territory";
+            this.owner = owner;
             this.world = world;
             this.minX = minX;
             this.maxX = maxX;
             this.minZ = minZ;
             this.maxZ = maxZ;
             this.tpLocation = tpLocation;
-            for (String flag : ALL_FLAGS) {
-                this.settings.put(flag, false);
-            }
+
+            // Default settings
+            settings.put("pvp", false);
+            settings.put("build", false);
+            settings.put("chests", false);
+            settings.put("doors", false);
+            settings.put("buttons", false);
+            settings.put("mob-griefing", false);
+            settings.put("explosions", false);
+            settings.put("fire-spread", false);
+            settings.put("item-drop", true);
+            settings.put("item-pickup", true);
+            settings.put("mobs", false);
+            settings.put("entry", true);
+            settings.put("use", false);
+        }
+
+        public int area() {
+            return (maxX - minX + 1) * (maxZ - minZ + 1);
         }
 
         public boolean contains(Location loc) {
-            if (loc == null || loc.getWorld() == null || !loc.getWorld().getName().equals(world)) return false;
-            int x = loc.getBlockX();
-            int z = loc.getBlockZ();
-            return x >= minX && x <= maxX && z >= minZ && z <= maxZ;
+            if (loc == null || loc.getWorld() == null) return false;
+            return loc.getWorld().getName().equals(world)
+                    && loc.getBlockX() >= minX && loc.getBlockX() <= maxX
+                    && loc.getBlockZ() >= minZ && loc.getBlockZ() <= maxZ;
         }
 
         public boolean isCorner(int x, int z) {
             return (x == minX || x == maxX) && (z == minZ || z == maxZ);
         }
 
-        public int area() {
-            return (maxX - minX + 1) * (maxZ - minZ + 1);
+        public boolean overlaps(String w, int oMinX, int oMaxX, int oMinZ, int oMaxZ) {
+            if (!this.world.equals(w)) return false;
+            return this.minX <= oMaxX && this.maxX >= oMinX && this.minZ <= oMaxZ && this.maxZ >= oMinZ;
         }
     }
 
     private final SmartClaimPlugin plugin;
     private final File dataFile;
+    private FileConfiguration dataConfig;
+
     private final List<Claim> claims = new ArrayList<>();
+    private final Map<UUID, Integer> playerBlocks = new HashMap<>();
+
+    // Selection & Resize Maps
     private final Map<UUID, Location> pos1 = new HashMap<>();
     private final Map<UUID, Location> pos2 = new HashMap<>();
     private final Map<UUID, Claim> resizingClaim = new HashMap<>();
     private final Map<UUID, Location> resizeAnchor = new HashMap<>();
-    private final Map<UUID, Integer> claimBlocks = new HashMap<>();
 
     public ClaimManager(SmartClaimPlugin plugin) {
         this.plugin = plugin;
@@ -77,16 +90,46 @@ public class ClaimManager {
         loadData();
     }
 
-    public List<Claim> getClaims() {
-        return claims;
+    public int getClaimBlocks(UUID id) {
+        int defaultBlocks = plugin.getConfig().getInt("starting-blocks", 500);
+        return playerBlocks.getOrDefault(id, defaultBlocks);
     }
 
-    public List<Claim> getClaimsByOwner(UUID owner) {
-        List<Claim> out = new ArrayList<>();
+    public void addClaimBlocks(UUID id, int amount) {
+        playerBlocks.put(id, getClaimBlocks(id) + amount);
+        saveData();
+    }
+
+    public int getUsedBlocks(UUID id) {
+        int used = 0;
         for (Claim c : claims) {
-            if (c.owner.equals(owner)) out.add(c);
+            if (c.owner.equals(id)) used += c.area();
         }
-        return out;
+        return used;
+    }
+
+    public int getRemainingBlocks(UUID id) {
+        return Math.max(0, getClaimBlocks(id) - getUsedBlocks(id));
+    }
+
+    public String ownerName(UUID id) {
+        OfflinePlayer op = Bukkit.getOfflinePlayer(id);
+        return op.getName() != null ? op.getName() : "Unknown";
+    }
+
+    public Claim getClaimAt(Location loc) {
+        for (Claim c : claims) {
+            if (c.contains(loc)) return c;
+        }
+        return null;
+    }
+
+    public List<Claim> getClaimsByOwner(UUID id) {
+        List<Claim> list = new ArrayList<>();
+        for (Claim c : claims) {
+            if (c.owner.equals(id)) list.add(c);
+        }
+        return list;
     }
 
     public Claim getClaimByName(UUID owner, String name) {
@@ -103,323 +146,222 @@ public class ClaimManager {
         return null;
     }
 
-    public String generateNextClaimName(UUID owner) {
-        String prefix = plugin.getConfig().getString("naming.auto-prefix", "claim-");
-        int index = plugin.getConfig().getInt("naming.start-index", 0);
-        while (getClaimByName(owner, prefix + index) != null) {
-            index++;
+    private String nextAutoName(UUID owner) {
+        int idx = 0;
+        while (getClaimByName(owner, "claim-" + idx) != null) {
+            idx++;
         }
-        return prefix + index;
+        return "claim-" + idx;
     }
 
-    public boolean isValidName(String name) {
-        if (name == null || name.isEmpty()) return false;
-        boolean allowSpaces = plugin.getConfig().getBoolean("naming.allow-spaces", false);
-        if (!allowSpaces && name.contains(" ")) return false;
-        return name.matches("^[A-Za-z0-9_\\-]+$");
-    }
-
-    public String renameClaim(UUID owner, String oldName, String newName) {
-        Claim c = getClaimByName(owner, oldName);
-        if (c == null) return "Claim '" + oldName + "' not found!";
-        if (!isValidName(newName)) {
-            return plugin.getConfig().getString("naming.space-error",
-                    "Spaces are not allowed in claim names! Use format like: Trading_Hall");
-        }
-        if (getClaimByName(owner, newName) != null) {
-            return "You already have a claim named '" + newName + "'!";
-        }
-        c.name = newName;
-        saveData();
-        return "RENAMED:" + c.name;
-    }
-
-    public int getClaimBlocks(UUID player) {
-        return claimBlocks.getOrDefault(player, plugin.getConfig().getInt("starting-claim-blocks", 100));
-    }
-
-    public int getUsedBlocks(UUID player) {
-        int used = 0;
-        for (Claim c : getClaimsByOwner(player)) used += c.area();
-        return used;
-    }
-
-    public int getRemainingBlocks(UUID player) {
-        return Math.max(0, getClaimBlocks(player) - getUsedBlocks(player));
-    }
-
-    public void addClaimBlocks(UUID player, int amount) {
-        claimBlocks.put(player, Math.max(0, getClaimBlocks(player) + amount));
-        saveData();
-    }
-
-    public void setPos1(UUID player, Location loc) { pos1.put(player, loc); }
-    public void setPos2(UUID player, Location loc) { pos2.put(player, loc); }
-    public Location getPos1(UUID player) { return pos1.get(player); }
-    public Location getPos2(UUID player) { return pos2.get(player); }
-
-    public void startResize(UUID player, Claim claim, Location oppositeCorner) {
-        resizingClaim.put(player, claim);
-        resizeAnchor.put(player, oppositeCorner);
-    }
-
-    public Claim getResizingClaim(UUID player) { return resizingClaim.get(player); }
-    public Location getResizeAnchor(UUID player) { return resizeAnchor.get(player); }
-
-    public void clearResize(UUID player) {
-        resizingClaim.remove(player);
-        resizeAnchor.remove(player);
-    }
-
-    public Claim getClaimAt(Location loc) {
-        for (Claim c : claims) {
-            if (c.contains(loc)) return c;
-        }
-        return null;
-    }
-
-    public String createInstant100BlockClaim(UUID owner, Location center, String customName) {
-        if (center == null || center.getWorld() == null) return "Invalid location.";
-        String finalName = (customName != null && !customName.isEmpty())
-                ? customName
-                : generateNextClaimName(owner);
-
-        if (!isValidName(finalName)) {
-            return plugin.getConfig().getString("naming.space-error",
-                    "Spaces are not allowed in claim names!");
-        }
-        if (getClaimByName(owner, finalName) != null) {
-            return "You already have a claim named " + finalName + "!";
-        }
-
-        // Exact 10x10 = 100 blocks area around player
+    public String createInstant100BlockClaim(UUID owner, Location center, String requestedName) {
+        if (center.getWorld() == null) return "Invalid world.";
         int minX = center.getBlockX() - 4;
         int maxX = center.getBlockX() + 5;
         int minZ = center.getBlockZ() - 4;
         int maxZ = center.getBlockZ() + 5;
-
-        World w = center.getWorld();
-        Location tp = new Location(w, center.getBlockX() + 0.5, center.getY(), center.getBlockZ() + 0.5);
-        Claim candidate = new Claim(owner, finalName, w.getName(), minX, maxX, minZ, maxZ, tp);
-        applyDefaultFlags(candidate);
-
-        for (Claim existing : claims) {
-            if (existing.world.equals(candidate.world) && overlaps(existing, candidate)) {
-                return "This 10x10 area overlaps an existing claim!";
-            }
-        }
-        if (getUsedBlocks(owner) + candidate.area() > getClaimBlocks(owner)) {
-            return "Not enough claim blocks! Need " + candidate.area() + ", Available: " + getRemainingBlocks(owner);
-        }
-
-        claims.add(candidate);
-        saveData();
-        return "CREATED:" + candidate.name;
+        return createClaim(owner, center.getWorld().getName(), minX, maxX, minZ, maxZ, center, requestedName);
     }
 
-    public String resizeClaimTo(UUID owner, Claim target, Location anchor, Location newCorner) {
-        if (target == null || anchor == null || newCorner == null || !target.owner.equals(owner)) {
-            return "Cannot resize this claim.";
+    public String createFromCorners(UUID owner, String requestedName) {
+        Location a = pos1.get(owner);
+        Location b = pos2.get(owner);
+        if (a == null || b == null || a.getWorld() == null || !a.getWorld().equals(b.getWorld())) {
+            clearSelection(owner);
+            return "Invalid corners selected.";
+        }
+        int minX = Math.min(a.getBlockX(), b.getBlockX());
+        int maxX = Math.max(a.getBlockX(), b.getBlockX());
+        int minZ = Math.min(a.getBlockZ(), b.getBlockZ());
+        int maxZ = Math.max(a.getBlockZ(), b.getBlockZ());
+
+        Location tp = new Location(a.getWorld(), (minX + maxX) / 2.0 + 0.5, a.getY(), (minZ + maxZ) / 2.0 + 0.5);
+        clearSelection(owner);
+        return createClaim(owner, a.getWorld().getName(), minX, maxX, minZ, maxZ, tp, requestedName);
+    }
+
+    private String createClaim(UUID owner, String world, int minX, int maxX, int minZ, int maxZ, Location tp, String requestedName) {
+        int area = (maxX - minX + 1) * (maxZ - minZ + 1);
+        if (area < 25) return "Claim is too small! Minimum is 5x5 (25 blocks).";
+
+        if (getRemainingBlocks(owner) < area) {
+            return "Not enough claim blocks! Need " + area + ", you have " + getRemainingBlocks(owner) + ".";
+        }
+
+        for (Claim c : claims) {
+            if (c.overlaps(world, minX, maxX, minZ, maxZ)) {
+                return "This area overlaps with another claim (" + c.name + ")!";
+            }
+        }
+
+        String name = (requestedName != null && !requestedName.isBlank()) ? requestedName : nextAutoName(owner);
+        if (getClaimByName(owner, name) != null) {
+            return "You already have a claim named '" + name + "'!";
+        }
+
+        Claim c = new Claim(name, owner, world, minX, maxX, minZ, maxZ, tp);
+        claims.add(c);
+        saveData();
+        return "CREATED:" + name;
+    }
+
+    public String resizeClaimTo(UUID owner, Claim claim, Location anchor, Location newCorner) {
+        if (anchor == null || newCorner == null || anchor.getWorld() == null || !anchor.getWorld().equals(newCorner.getWorld())) {
+            clearSelection(owner);
+            return "Invalid resize location.";
         }
         int minX = Math.min(anchor.getBlockX(), newCorner.getBlockX());
         int maxX = Math.max(anchor.getBlockX(), newCorner.getBlockX());
         int minZ = Math.min(anchor.getBlockZ(), newCorner.getBlockZ());
         int maxZ = Math.max(anchor.getBlockZ(), newCorner.getBlockZ());
 
-        int minSize = plugin.getConfig().getInt("min-claim-size", 5);
-        if ((maxX - minX + 1) < minSize || (maxZ - minZ + 1) < minSize) {
-            return "Claim is too small! Minimum size is " + minSize + "x" + minSize + ".";
-        }
-
         int newArea = (maxX - minX + 1) * (maxZ - minZ + 1);
-        int extraNeeded = newArea - target.area();
-        if (extraNeeded > 0 && getRemainingBlocks(owner) < extraNeeded) {
+        int extraNeeded = newArea - claim.area();
+        if (extraNeeded > getRemainingBlocks(owner)) {
+            clearSelection(owner);
             return "Not enough claim blocks! Need " + extraNeeded + " more blocks.";
         }
 
-        Claim temp = new Claim(owner, target.name, target.world, minX, maxX, minZ, maxZ, target.tpLocation);
-        for (Claim ex : claims) {
-            if (ex != target && ex.world.equals(temp.world) && overlaps(ex, temp)) {
-                return "Cannot resize here: overlaps another claim!";
-            }
-        }
-
-        target.minX = minX;
-        target.maxX = maxX;
-        target.minZ = minZ;
-        target.maxZ = maxZ;
-        clearResize(owner);
-        saveData();
-        return "RESIZED:" + target.name;
-    }
-
-    public String createFromCorners(UUID owner, String customName) {
-        Location a = pos1.get(owner);
-        Location b = pos2.get(owner);
-        if (a == null || b == null || a.getWorld() == null || !a.getWorld().equals(b.getWorld())) {
-            return "Select both corners with a Golden Shovel first.";
-        }
-
-        String finalName = (customName != null && !customName.isEmpty())
-                ? customName
-                : generateNextClaimName(owner);
-
-        if (!isValidName(finalName)) {
-            return plugin.getConfig().getString("naming.space-error",
-                    "Spaces are not allowed in claim names! Use format like: Trading_Hall");
-        }
-
-        if (getClaimByName(owner, finalName) != null) {
-            return "You already have a claim named " + finalName + "!";
-        }
-
-        int minX = Math.min(a.getBlockX(), b.getBlockX());
-        int maxX = Math.max(a.getBlockX(), b.getBlockX());
-        int minZ = Math.min(a.getBlockZ(), b.getBlockZ());
-        int maxZ = Math.max(a.getBlockZ(), b.getBlockZ());
-
-        int minSize = plugin.getConfig().getInt("min-claim-size", 5);
-        if ((maxX - minX + 1) < minSize || (maxZ - minZ + 1) < minSize) {
-            return "Claim is too small! Minimum size is " + minSize + "x" + minSize + ".";
-        }
-
-        World w = a.getWorld();
-        int centerX = (minX + maxX) / 2;
-        int centerZ = (minZ + maxZ) / 2;
-        Location tp = new Location(w, centerX + 0.5, w.getHighestBlockYAt(centerX, centerZ) + 1.0, centerZ + 0.5);
-
-        Claim candidate = new Claim(owner, finalName, w.getName(), minX, maxX, minZ, maxZ, tp);
-        applyDefaultFlags(candidate);
-
-        for (Claim existing : claims) {
-            if (existing.world.equals(candidate.world) && overlaps(existing, candidate)) {
-                return "This area overlaps an existing claim!";
-            }
-        }
-
-        if (getUsedBlocks(owner) + candidate.area() > getClaimBlocks(owner)) {
-            return "Not enough claim blocks! Need " + candidate.area() + ", Available: " + getRemainingBlocks(owner);
-        }
-
-        claims.add(candidate);
-        pos1.remove(owner);
-        pos2.remove(owner);
-        saveData();
-        return "CREATED:" + candidate.name;
-    }
-
-    private void applyDefaultFlags(Claim c) {
-        for (String key : ALL_FLAGS) {
-            c.settings.put(key, plugin.getConfig().getBoolean("flags." + key, false));
-        }
-    }
-
-    public boolean deleteClaim(Claim claim) {
-        boolean removed = claims.remove(claim);
-        if (removed) saveData();
-        return removed;
-    }
-
-    public void applySettingsToAll(UUID owner, Map<String, Boolean> source) {
-        for (Claim c : getClaimsByOwner(owner)) {
-            c.settings.putAll(source);
-        }
-        saveData();
-    }
-
-    public String ownerName(UUID uuid) {
-        OfflinePlayer op = Bukkit.getOfflinePlayer(uuid);
-        return op.getName() != null ? op.getName() : uuid.toString().substring(0, 8);
-    }
-
-    private boolean overlaps(Claim a, Claim b) {
-        return a.minX <= b.maxX && a.maxX >= b.minX && a.minZ <= b.maxZ && a.maxZ >= b.minZ;
-    }
-
-    public void saveData() {
-        FileConfiguration cfg = new YamlConfiguration();
-        List<Object> blockList = new ArrayList<>();
-        for (Map.Entry<UUID, Integer> e : claimBlocks.entrySet()) {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("uuid", e.getKey().toString());
-            m.put("blocks", e.getValue());
-            blockList.add(m);
-        }
-        cfg.set("player-blocks", blockList);
-
-        List<Object> out = new ArrayList<>();
         for (Claim c : claims) {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("owner", c.owner.toString());
-            m.put("name", c.name);
-            m.put("description", c.description);
-            m.put("world", c.world);
-            m.put("minX", c.minX);
-            m.put("maxX", c.maxX);
-            m.put("minZ", c.minZ);
-            m.put("maxZ", c.maxZ);
-            m.put("tpX", c.tpLocation.getX());
-            m.put("tpY", c.tpLocation.getY());
-            m.put("tpZ", c.tpLocation.getZ());
-            m.put("trusted", c.trusted.stream().map(UUID::toString).toList());
-            m.put("banned", c.banned.stream().map(UUID::toString).toList());
-            m.put("settings", new LinkedHashMap<>(c.settings));
-            out.add(m);
+            if (c == claim) continue;
+            if (c.overlaps(anchor.getWorld().getName(), minX, maxX, minZ, maxZ)) {
+                clearSelection(owner);
+                return "Resize overlaps with another claim (" + c.name + ")!";
+            }
         }
-        cfg.set("claims", out);
 
+        claim.minX = minX;
+        claim.maxX = maxX;
+        claim.minZ = minZ;
+        claim.maxZ = maxZ;
+        clearSelection(owner);
+        saveData();
+        return "RESIZED:" + claim.name;
+    }
+
+    public String renameClaim(UUID owner, String oldName, String newName) {
+        Claim c = getClaimByName(owner, oldName);
+        if (c == null) return "Claim '" + oldName + "' not found.";
+        if (getClaimByName(owner, newName) != null) return "You already have a claim named '" + newName + "'.";
+        c.name = newName;
+        saveData();
+        return "RENAMED:" + newName;
+    }
+
+    public void deleteClaim(Claim c) {
+        claims.remove(c);
+        saveData();
+    }
+
+    // ---- Selection & Resize Helpers ----
+    public Location getPos1(UUID id) { return pos1.get(id); }
+    public void setPos1(UUID id, Location loc) { pos1.put(id, loc); }
+    public Location getPos2(UUID id) { return pos2.get(id); }
+    public void setPos2(UUID id, Location loc) { pos2.put(id, loc); }
+    public Claim getResizingClaim(UUID id) { return resizingClaim.get(id); }
+    public Location getResizeAnchor(UUID id) { return resizeAnchor.get(id); }
+
+    public void startResize(UUID id, Claim c, Location anchor) {
+        resizingClaim.put(id, c);
+        resizeAnchor.put(id, anchor);
+    }
+
+    public void clearSelection(UUID id) {
+        pos1.remove(id);
+        pos2.remove(id);
+        resizingClaim.remove(id);
+        resizeAnchor.remove(id);
+    }
+
+    // ---- Save & Load (claims.yml) ----
+    public void saveData() {
+        dataConfig = new YamlConfiguration();
+        for (Map.Entry<UUID, Integer> e : playerBlocks.entrySet()) {
+            dataConfig.set("blocks." + e.getKey(), e.getValue());
+        }
+        int i = 0;
+        for (Claim c : claims) {
+            String path = "claims." + i++;
+            dataConfig.set(path + ".name", c.name);
+            dataConfig.set(path + ".owner", c.owner.toString());
+            dataConfig.set(path + ".world", c.world);
+            dataConfig.set(path + ".minX", c.minX);
+            dataConfig.set(path + ".maxX", c.maxX);
+            dataConfig.set(path + ".minZ", c.minZ);
+            dataConfig.set(path + ".maxZ", c.maxZ);
+            if (c.tpLocation != null) {
+                dataConfig.set(path + ".tp.x", c.tpLocation.getX());
+                dataConfig.set(path + ".tp.y", c.tpLocation.getY());
+                dataConfig.set(path + ".tp.z", c.tpLocation.getZ());
+                dataConfig.set(path + ".tp.yaw", c.tpLocation.getYaw());
+                dataConfig.set(path + ".tp.pitch", c.tpLocation.getPitch());
+            }
+            dataConfig.set(path + ".trusted", c.trusted.stream().map(UUID::toString).toList());
+            dataConfig.set(path + ".banned", c.banned.stream().map(UUID::toString).toList());
+            for (Map.Entry<String, Boolean> se : c.settings.entrySet()) {
+                dataConfig.set(path + ".settings." + se.getKey(), se.getValue());
+            }
+        }
         try {
             if (!plugin.getDataFolder().exists()) plugin.getDataFolder().mkdirs();
-            cfg.save(dataFile);
-        } catch (IOException e) {
-            plugin.getLogger().warning("Could not save claims.yml: " + e.getMessage());
+            dataConfig.save(dataFile);
+        } catch (IOException ex) {
+            plugin.getLogger().warning("Could not save claims.yml: " + ex.getMessage());
         }
     }
 
-    private void loadData() {
+    public void loadData() {
+        claims.clear();
+        playerBlocks.clear();
         if (!dataFile.exists()) return;
-        FileConfiguration cfg = YamlConfiguration.loadConfiguration(dataFile);
+        dataConfig = YamlConfiguration.loadConfiguration(dataFile);
 
-        claimBlocks.clear();
-        for (Map<?, ?> m : cfg.getMapList("player-blocks")) {
-            try {
-                claimBlocks.put(UUID.fromString(String.valueOf(m.get("uuid"))), ((Number) m.get("blocks")).intValue());
-            } catch (Exception ignored) {}
+        ConfigurationSection bs = dataConfig.getConfigurationSection("blocks");
+        if (bs != null) {
+            for (String key : bs.getKeys(false)) {
+                try {
+                    playerBlocks.put(UUID.fromString(key), bs.getInt(key));
+                } catch (IllegalArgumentException ignored) {}
+            }
         }
 
-        claims.clear();
-        for (Map<?, ?> m : cfg.getMapList("claims")) {
-            try {
-                UUID owner = UUID.fromString(String.valueOf(m.get("owner")));
-                String name = String.valueOf(m.get("name"));
-                String worldName = String.valueOf(m.get("world"));
-                World w = Bukkit.getWorld(worldName);
-                int minX = ((Number) m.get("minX")).intValue();
-                int maxX = ((Number) m.get("maxX")).intValue();
-                int minZ = ((Number) m.get("minZ")).intValue();
-                int maxZ = ((Number) m.get("maxZ")).intValue();
-                double tpX = m.get("tpX") != null ? ((Number) m.get("tpX")).doubleValue() : (minX + maxX) / 2.0 + 0.5;
-                double tpY = m.get("tpY") != null ? ((Number) m.get("tpY")).doubleValue() : 65.0;
-                double tpZ = m.get("tpZ") != null ? ((Number) m.get("tpZ")).doubleValue() : (minZ + maxZ) / 2.0 + 0.5;
-                Location tp = new Location(w, tpX, tpY, tpZ);
+        ConfigurationSection cs = dataConfig.getConfigurationSection("claims");
+        if (cs != null) {
+            for (String key : cs.getKeys(false)) {
+                String path = "claims." + key;
+                try {
+                    String name = dataConfig.getString(path + ".name", "claim-0");
+                    UUID owner = UUID.fromString(dataConfig.getString(path + ".owner"));
+                    String worldName = dataConfig.getString(path + ".world", "world");
+                    int minX = dataConfig.getInt(path + ".minX");
+                    int maxX = dataConfig.getInt(path + ".maxX");
+                    int minZ = dataConfig.getInt(path + ".minZ");
+                    int maxZ = dataConfig.getInt(path + ".maxZ");
 
-                Claim c = new Claim(owner, name, worldName, minX, maxX, minZ, maxZ, tp);
-                if (m.get("description") != null) c.description = String.valueOf(m.get("description"));
-                if (m.get("trusted") instanceof List<?> tr) {
-                    for (Object id : tr) {
-                        try { c.trusted.add(UUID.fromString(String.valueOf(id))); } catch (Exception ignored) {}
+                    World w = Bukkit.getWorld(worldName);
+                    double tpX = dataConfig.getDouble(path + ".tp.x", (minX + maxX) / 2.0 + 0.5);
+                    double tpY = dataConfig.getDouble(path + ".tp.y", 64.0);
+                    double tpZ = dataConfig.getDouble(path + ".tp.z", (minZ + maxZ) / 2.0 + 0.5);
+                    float yaw = (float) dataConfig.getDouble(path + ".tp.yaw", 0.0);
+                    float pitch = (float) dataConfig.getDouble(path + ".tp.pitch", 0.0);
+                    Location tp = new Location(w, tpX, tpY, tpZ, yaw, pitch);
+
+                    Claim c = new Claim(name, owner, worldName, minX, maxX, minZ, maxZ, tp);
+                    for (String tid : dataConfig.getStringList(path + ".trusted")) {
+                        c.trusted.add(UUID.fromString(tid));
                     }
-                }
-                if (m.get("banned") instanceof List<?> bn) {
-                    for (Object id : bn) {
-                        try { c.banned.add(UUID.fromString(String.valueOf(id))); } catch (Exception ignored) {}
+                    for (String bid : dataConfig.getStringList(path + ".banned")) {
+                        c.banned.add(UUID.fromString(bid));
                     }
-                }
-                if (m.get("settings") instanceof Map<?, ?> st) {
-                    st.forEach((k, v) -> c.settings.put(String.valueOf(k), Boolean.parseBoolean(String.valueOf(v))));
-                }
-                claims.add(c);
-            } catch (Exception ignored) {}
+                    ConfigurationSection ss = dataConfig.getConfigurationSection(path + ".settings");
+                    if (ss != null) {
+                        for (String sk : ss.getKeys(false)) {
+                            c.settings.put(sk, ss.getBoolean(sk));
+                        }
+                    }
+                    claims.add(c);
+                } catch (Exception ignored) {}
+            }
         }
     }
 }
