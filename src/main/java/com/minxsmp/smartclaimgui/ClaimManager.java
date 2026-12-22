@@ -238,7 +238,7 @@ public class ClaimManager {
 
     public void saveData() {
         FileConfiguration cfg = new YamlConfiguration();
-        List> blockList = new ArrayList<>();
+        List<Object> blockList = new ArrayList<>();
         for (Map.Entry<UUID, Integer> e : claimBlocks.entrySet()) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("uuid", e.getKey().toString());
@@ -247,7 +247,7 @@ public class ClaimManager {
         }
         cfg.set("player-blocks", blockList);
 
-        List> out = new ArrayList<>();
+        List<Object> out = new ArrayList<>();
         for (Claim c : claims) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("owner", c.owner.toString());
