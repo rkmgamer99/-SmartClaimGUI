@@ -12,60 +12,51 @@ import java.util.List;
 
 public class SettingsGUI {
 
-    public static void open(SmartClaimPlugin plugin, Player player, ClaimManager.Claim claim) {
+    public static void open(SmartClaimPlugin plugin, Player p, ClaimManager.Claim claim) {
         Inventory inv = Bukkit.createInventory(null, 36, ChatColor.DARK_GRAY + "Settings: " + ChatColor.YELLOW + claim.name);
 
-        ItemStack border = makeItem(Material.WHITE_STAINED_GLASS_PANE, " ", List.of());
+        ItemStack border = createItem(Material.WHITE_STAINED_GLASS_PANE, " ", List.of());
         for (int i = 0; i < 36; i++) {
             if (i < 9 || i >= 27 || i % 9 == 0 || i % 9 == 8) {
                 inv.setItem(i, border);
             }
         }
 
-        // Info item (Blocks instead of Chunks)
-        inv.setItem(4, makeItem(Material.BOOK,
-                ChatColor.GOLD + "" + ChatColor.BOLD + claim.name + " Info",
-                List.of(
-                        ChatColor.GRAY + "Owner: " + ChatColor.GREEN + plugin.getClaimManager().ownerName(claim.owner),
-                        ChatColor.GRAY + "Claim Size: " + ChatColor.AQUA + claim.area() + " Blocks",
-                        ChatColor.GRAY + "Remaining Blocks: " + ChatColor.YELLOW + plugin.getClaimManager().getRemainingBlocks(claim.owner),
-                        ChatColor.GRAY + "World: " + ChatColor.WHITE + claim.world
-                )));
+        setFlag(inv, 10, claim, "pvp", "PvP", Material.DIAMOND_SWORD);
+        setFlag(inv, 11, claim, "build", "Block Break / Place", Material.GRASS_BLOCK);
+        setFlag(inv, 12, claim, "chests", "Chest & Containers", Material.CHEST);
+        setFlag(inv, 13, claim, "doors", "Doors & Trapdoors", Material.OAK_DOOR);
+        setFlag(inv, 14, claim, "buttons", "Buttons & Levers", Material.LEVER);
+        setFlag(inv, 15, claim, "mob-griefing", "Mob Griefing", Material.CREEPER_HEAD);
+        setFlag(inv, 16, claim, "explosions", "Explosions (TNT)", Material.TNT);
 
-        // All 13 permission flags
-        int[] slots = {10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23, 24};
-        Material[] icons = {
-                Material.TNT, Material.FLINT_AND_STEEL, Material.CREEPER_HEAD, Material.DIAMOND_SWORD,
-                Material.CHEST, Material.OAK_DOOR, Material.LEVER,
-                Material.IRON_PICKAXE, Material.GRASS_BLOCK, Material.EMERALD,
-                Material.SPAWNER, Material.ITEM_FRAME, Material.ENDER_PEARL
-        };
-        String[] labels = {
-                "Explosions", "Fire Spread", "Mob Grief", "PvP",
-                "Containers", "Doors & Gates", "Buttons & Levers",
-                "Block Break", "Block Place", "Villager Trading",
-                "Spawners", "Item Frames", "Ender Pearl"
-        };
+        setFlag(inv, 19, claim, "fire-spread", "Fire Spread", Material.FLINT_AND_STEEL);
+        setFlag(inv, 20, claim, "item-drop", "Item Drop", Material.DROPPER);
+        setFlag(inv, 21, claim, "item-pickup", "Item Pickup", Material.HOPPER);
+        setFlag(inv, 22, claim, "mobs", "Hostile Mob Spawning", Material.ZOMBIE_HEAD);
+        setFlag(inv, 23, claim, "entry", "Player Entry", Material.IRON_BOOTS);
+        setFlag(inv, 24, claim, "use", "General Interact", Material.ENDER_PEARL);
 
-        for (int i = 0; i < ClaimManager.ALL_FLAGS.size() && i < slots.length; i++) {
-            String key = ClaimManager.ALL_FLAGS.get(i);
-            boolean enabled = claim.settings.getOrDefault(key, false);
-            String state = enabled ? ChatColor.GREEN + "ALLOWED" : ChatColor.RED + "DENIED";
-            inv.setItem(slots[i], makeItem(icons[i],
-                    ChatColor.YELLOW + labels[i],
-                    List.of(
-                            ChatColor.GRAY + "Flag: " + ChatColor.DARK_GRAY + key,
-                            ChatColor.GRAY + "Status: " + state,
-                            "",
-                            ChatColor.AQUA + "Click to toggle!"
-                    )));
-        }
+        inv.setItem(31, createItem(Material.BARRIER, ChatColor.RED + "Close", List.of(ChatColor.GRAY + "Click to close menu")));
 
-        inv.setItem(31, makeItem(Material.BARRIER, ChatColor.RED + "Close Menu", List.of()));
-        player.openInventory(inv);
+        p.openInventory(inv);
     }
 
-    private static ItemStack makeItem(Material mat, String name, List<String> lore) {
+    private static void setFlag(Inventory inv, int slot, ClaimManager.Claim claim, String key, String displayName, Material mat) {
+        boolean enabled = claim.settings.getOrDefault(key, false);
+        String status = enabled ? ChatColor.GREEN + "ON" : ChatColor.RED + "OFF";
+        ItemStack item = createItem(
+                mat,
+                ChatColor.YELLOW + displayName + ": " + status,
+                List.of(
+                        ChatColor.GRAY + "Flag: " + key,
+                        ChatColor.DARK_GRAY + "Click to toggle " + (enabled ? "OFF" : "ON")
+                )
+        );
+        inv.setItem(slot, item);
+    }
+
+    private static ItemStack createItem(Material mat, String name, List<String> lore) {
         ItemStack item = new ItemStack(mat);
         ItemMeta meta = item.getItemMeta();
         if (meta != null) {
