@@ -1,5 +1,6 @@
 package com.minxsmp.smartclaimgui;
 
+import net.milkbowl.vault.economy.Economy;
 import org.bukkit.*;
 import org.bukkit.boss.BarColor;
 import org.bukkit.boss.BarStyle;
@@ -14,6 +15,7 @@ import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.plugin.RegisteredServiceProvider;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.*;
@@ -21,6 +23,7 @@ import java.util.*;
 public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExecutor, TabCompleter {
 
     private ClaimManager claimManager;
+    private Economy economy = null;
     private final Map<UUID, String> lastClaimName = new HashMap<>();
     private final Map<UUID, BossBar> playerBars = new HashMap<>();
     private final Map<UUID, ClaimManager.Claim> editingClaim = new HashMap<>();
@@ -28,6 +31,7 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
     @Override
     public void onEnable() {
         saveDefaultConfig();
+        setupEconomy();
         this.claimManager = new ClaimManager(this);
         getServer().getPluginManager().registerEvents(this, this);
 
@@ -37,6 +41,20 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
             claimCmd.setTabCompleter(this);
         }
         getLogger().info("SmartClaimGUI v2.0.0 enabled!");
+    }
+
+    private void setupEconomy() {
+        if (getServer().getPluginManager().getPlugin("Vault") == null) {
+            return;
+        }
+        RegisteredServiceProvider<Economy> rsp = getServer().getServicesManager().getRegistration(Economy.class);
+        if (rsp != null) {
+            economy = rsp.getProvider();
+        }
+    }
+
+    public Economy getEconomy() {
+        return economy;
     }
 
     @Override
@@ -222,7 +240,6 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
             e.setCancelled(true);
             UUID id = p.getUniqueId();
 
-            // Finish resizing if active
             ClaimManager.Claim resizing = claimManager.getResizingClaim(id);
             if (resizing != null) {
                 String res = claimManager.resizeClaimTo(id, resizing, claimManager.getResizeAnchor(id), loc);
@@ -235,7 +252,6 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
                 return;
             }
 
-            // Start resizing if right-clicking a corner of own claim
             ClaimManager.Claim existing = claimManager.getClaimAt(loc);
             if (existing != null && existing.owner.equals(id) && existing.isCorner(loc.getBlockX(), loc.getBlockZ())) {
                 int oppX = (loc.getBlockX() == existing.minX) ? existing.maxX : existing.minX;
@@ -247,7 +263,6 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
                 return;
             }
 
-            // Normal 2-corner claim creation
             if (claimManager.getPos1(id) == null) {
                 claimManager.setPos1(id, loc);
                 p.sendBlockChange(loc, Material.DIAMOND_BLOCK.createBlockData());
