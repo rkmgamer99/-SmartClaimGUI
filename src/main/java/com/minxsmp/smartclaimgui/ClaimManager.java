@@ -7,6 +7,7 @@ import org.bukkit.World;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.plugin.Plugin;
 
 import java.io.File;
 import java.io.IOException;
@@ -84,6 +85,10 @@ public class ClaimManager {
             if (!this.world.equals(w)) return false;
             return this.minX <= oMaxX && this.maxX >= oMinX && this.minZ <= oMaxZ && this.maxZ >= oMinZ;
         }
+
+        public boolean getFlag(String key, boolean def) {
+            return settings.getOrDefault(key, def);
+        }
     }
 
     private final SmartClaimPlugin plugin;
@@ -104,8 +109,38 @@ public class ClaimManager {
         loadData();
     }
 
+    public boolean isWorldDisabled(String worldName) {
+        if (worldName == null) return true;
+        List<String> disabled = plugin.getConfig().getStringList("disabled-worlds");
+        for (String w : disabled) {
+            if (w.equalsIgnoreCase(worldName)) return true;
+        }
+        return false;
+    }
+
+    public boolean isInsideWorldGuardRegion(Location loc) {
+        if (loc == null || loc.getWorld() == null) return false;
+        if (!plugin.getConfig().getBoolean("worldguard.enabled", true)) return false;
+        if (!plugin.getConfig().getBoolean("worldguard.block-claim-in-regions", true)) return false;
+
+        Plugin wg = Bukkit.getPluginManager().getPlugin("WorldGuard");
+        if (wg == null || !wg.isEnabled()) return false;
+
+        try {
+            com.sk89q.worldguard.WorldGuard instance = com.sk89q.worldguard.WorldGuard.getInstance();
+            com.sk89q.worldguard.protection.regions.RegionContainer container = instance.getPlatform().getRegionContainer();
+            com.sk89q.worldguard.protection.regions.RegionQuery query = container.createQuery();
+            com.sk89q.worldedit.util.Location wgLoc = com.sk89q.worldedit.bukkit.BukkitAdapter.adapt(loc);
+            com.sk89q.worldguard.protection.ApplicableRegionSet set = query.getApplicableRegions(wgLoc);
+            return set.size() > 0;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     public int getClaimBlocks(UUID id) {
-        int defaultBlocks = plugin.getConfig().getInt("starting-blocks", 500);
+        int defaultBlocks = plugin.getConfig().getInt("claims.starting-blocks",
+                plugin.getConfig().getInt("starting-blocks", 500));
         return playerBlocks.getOrDefault(id, defaultBlocks);
     }
 
@@ -134,6 +169,14 @@ public class ClaimManager {
     public Claim getClaimAt(Location loc) {
         for (Claim c : claims) {
             if (c.contains(loc)) return c;
+        }
+        return null;
+    }
+
+    public Claim getOverlappingClaim(String world, int minX, int maxX, int minZ, int maxZ, Claim ignore) {
+        for (Claim c : claims) {
+            if (c == ignore) continue;
+            if (c.overlaps(world, minX, maxX, minZ, maxZ)) return c;
         }
         return null;
     }
@@ -170,6 +213,12 @@ public class ClaimManager {
 
     public String createInstant100BlockClaim(UUID owner, Location center, String requestedName) {
         if (center.getWorld() == null) return "Invalid world.";
+        if (isWorldDisabled(center.getWorld().getName())) {
+            return "You cannot claim land in this world!";
+        }
+        if (isInsideWorldGuardRegion(center)) {
+            return "You cannot claim land inside a protected WorldGuard region!";
+        }
         int minX = center.getBlockX() - 4;
         int maxX = center.getBlockX() + 5;
         int minZ = center.getBlockZ() - 4;
@@ -183,6 +232,14 @@ public class ClaimManager {
         if (a == null || b == null || a.getWorld() == null || !a.getWorld().equals(b.getWorld())) {
             clearSelection(owner);
             return "Invalid corners selected.";
+        }
+        if (isWorldDisabled(a.getWorld().getName())) {
+            clearSelection(owner);
+            return "You cannot claim land in this world!";
+        }
+        if (isInsideWorldGuardRegion(a) || isInsideWorldGuardRegion(b)) {
+            clearSelection(owner);
+            return "You cannot claim land inside a protected WorldGuard region!";
         }
         int minX = Math.min(a.getBlockX(), b.getBlockX());
         int maxX = Math.max(a.getBlockX(), b.getBlockX());
@@ -202,10 +259,9 @@ public class ClaimManager {
             return "Not enough claim blocks! Need " + area + ", you have " + getRemainingBlocks(owner) + ".";
         }
 
-        for (Claim c : claims) {
-            if (c.overlaps(world, minX, maxX, minZ, maxZ)) {
-                return "This area overlaps with another claim (" + c.name + ")!";
-            }
+        Claim overlap = getOverlappingClaim(world, minX, maxX, minZ, maxZ, null);
+        if (overlap != null) {
+            return "OVERLAP:" + overlap.name;
         }
 
         String name = (requestedName != null && !requestedName.isBlank()) ? requestedName : nextAutoName(owner);
@@ -224,6 +280,10 @@ public class ClaimManager {
             clearSelection(owner);
             return "Invalid resize location.";
         }
+        if (isInsideWorldGuardRegion(newCorner)) {
+            clearSelection(owner);
+            return "You cannot resize a claim into a protected WorldGuard region!";
+        }
         int minX = Math.min(anchor.getBlockX(), newCorner.getBlockX());
         int maxX = Math.max(anchor.getBlockX(), newCorner.getBlockX());
         int minZ = Math.min(anchor.getBlockZ(), newCorner.getBlockZ());
@@ -236,12 +296,10 @@ public class ClaimManager {
             return "Not enough claim blocks! Need " + extraNeeded + " more blocks.";
         }
 
-        for (Claim c : claims) {
-            if (c == claim) continue;
-            if (c.overlaps(anchor.getWorld().getName(), minX, maxX, minZ, maxZ)) {
-                clearSelection(owner);
-                return "Resize overlaps with another claim (" + c.name + ")!";
-            }
+        Claim overlap = getOverlappingClaim(anchor.getWorld().getName(), minX, maxX, minZ, maxZ, claim);
+        if (overlap != null) {
+            clearSelection(owner);
+            return "OVERLAP:" + overlap.name;
         }
 
         claim.minX = minX;
