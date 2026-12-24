@@ -1,13 +1,11 @@
 package com.minxsmp.smartclaimgui;
 
-import net.kyori.adventure.text.Component;
-import net.kyori.adventure.title.Title;
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Sound;
 import org.bukkit.entity.Player;
-import org.bukkit.scheduler.BukkitRunnable;
+import org.bukkit.scheduler.BukkitTask;
 
-import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -15,75 +13,65 @@ import java.util.UUID;
 public class TeleportManager {
 
     private final SmartClaimPlugin plugin;
-    private final Map<UUID, BukkitRunnable> activeTasks = new HashMap<>();
-    private final Map<UUID, Location> startLocations = new HashMap<>();
+    private final Map<UUID, BukkitTask> pendingTeleports = new HashMap<>();
 
     public TeleportManager(SmartClaimPlugin plugin) {
         this.plugin = plugin;
     }
 
-    public void startClaimTeleport(Player player, ClaimManager.Claim claim) {
-        cancel(player.getUniqueId());
+    public void startTeleport(Player player, Location target) {
+        cancelTeleport(player);
 
-        int seconds = Math.max(1, plugin.getConfig().getInt("teleport.warmup-seconds", 5));
-        startLocations.put(player.getUniqueId(), player.getLocation().clone());
+        final int totalSeconds = plugin.getConfig().getInt("teleport.countdown-seconds", 5);
+        final Location startLoc = player.getLocation().clone();
 
-        BukkitRunnable task = new BukkitRunnable() {
-            int remaining = seconds;
+        final float[] pitches = {0.8f, 1.1f, 1.4f, 1.7f, 2.0f};
+        final int[] remaining = {totalSeconds};
 
-            @Override
-            public void run() {
-                if (!player.isOnline()) {
-                    TeleportManager.this.cancel(player.getUniqueId());
+        player.sendMessage("§aTeleporting in §e" + totalSeconds + " §aseconds... Don't move!");
+
+        BukkitTask task = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            if (!player.isOnline()) {
+                cancelTeleport(player);
+                return;
+            }
+
+            if (plugin.getConfig().getBoolean("teleport.cancel-on-move", true)) {
+                Location cur = player.getLocation();
+                if (cur.getBlockX() != startLoc.getBlockX()
+                        || cur.getBlockY() != startLoc.getBlockY()
+                        || cur.getBlockZ() != startLoc.getBlockZ()) {
+                    player.sendTitle("§cCancelled!", "§7You moved during teleport", 0, 25, 10);
+                    player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_BASS, 0.9f, 0.7f);
+                    cancelTeleport(player);
                     return;
                 }
-
-                if (remaining > 0) {
-                    float pitch = 0.8f + (seconds - remaining) * 0.15f;
-                    player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_PLING, 1.0f, Math.min(2.0f, pitch));
-                    player.sendActionBar(Component.text("§eTeleporting to §a" + claim.name + " §ein §c" + remaining + "s§e... Don't move!"));
-                    player.showTitle(Title.title(
-                            Component.text("§e§lCLAIM TP"),
-                            Component.text("§fTeleporting in §c" + remaining + "s"),
-                            Title.Times.times(Duration.ZERO, Duration.ofMillis(1100), Duration.ZERO)
-                    ));
-                    remaining--;
-                } else {
-                    Location dest = claim.tpLocation != null ? claim.tpLocation.clone() : null;
-                    if (dest != null && dest.getWorld() != null) {
-                        player.teleport(dest);
-                        player.playSound(dest, Sound.ENTITY_ENDERMAN_TELEPORT, 1.0f, 1.2f);
-                        player.playSound(dest, Sound.BLOCK_NOTE_BLOCK_CHIME, 1.0f, 1.6f);
-                        player.sendMessage("§aTeleported to claim §e" + claim.name + "§a!");
-                    } else {
-                        player.sendMessage("§cTeleport location is invalid.");
-                    }
-                    activeTasks.remove(player.getUniqueId());
-                    startLocations.remove(player.getUniqueId());
-                    cancel();
-                }
             }
-        };
 
-        activeTasks.put(player.getUniqueId(), task);
-        task.runTaskTimer(plugin, 0L, 20L);
+            if (remaining[0] > 0) {
+                int stepIndex = Math.min(totalSeconds - remaining[0], pitches.length - 1);
+                float pitch = pitches[Math.max(0, stepIndex)];
+
+                player.sendTitle("§e" + remaining[0], "§7Teleporting in " + remaining[0] + "s...", 0, 22, 5);
+                player.sendActionBar("§aTeleporting in §e" + remaining[0] + "s §8• §7Don't move!");
+                player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_PLING, 1.0f, pitch);
+                remaining[0]--;
+            } else {
+                cancelTeleport(player);
+                player.teleport(target);
+                player.sendTitle("§aTeleported!", "§7Welcome to your claim", 5, 25, 10);
+                player.playSound(target, Sound.ENTITY_ENDERMAN_TELEPORT, 1.0f, 1.0f);
+                player.playSound(target, Sound.BLOCK_NOTE_BLOCK_CHIME, 1.0f, 1.5f);
+            }
+        }, 0L, 20L);
+
+        pendingTeleports.put(player.getUniqueId(), task);
     }
 
-    public void checkMoveCancel(Player player, Location to) {
-        if (!plugin.getConfig().getBoolean("teleport.cancel-on-move", true)) return;
-        Location from = startLocations.get(player.getUniqueId());
-        if (from == null || to == null || to.getWorld() == null || !from.getWorld().equals(to.getWorld())) return;
-
-        if (from.distanceSquared(to) > 0.35) {
-            cancel(player.getUniqueId());
-            player.sendMessage("§cTeleport cancelled because you moved!");
-            player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_BASS, 0.9f, 0.6f);
+    public void cancelTeleport(Player player) {
+        BukkitTask task = pendingTeleports.remove(player.getUniqueId());
+        if (task != null) {
+            task.cancel();
         }
-    }
-
-    public void cancel(UUID uuid) {
-        BukkitRunnable task = activeTasks.remove(uuid);
-        if (task != null) task.cancel();
-        startLocations.remove(uuid);
     }
 }
