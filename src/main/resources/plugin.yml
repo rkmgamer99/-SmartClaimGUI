@@ -1,7 +1,7 @@
 name: SmartClaimGUI
 version: 2.5.0
 main: com.minxsmp.smartclaimgui.SmartClaimPlugin
-api-version: '1.21'
+api-version: '1.20'
 softdepend: [PlaceholderAPI, Vault, WorldGuard]
 
 commands:
