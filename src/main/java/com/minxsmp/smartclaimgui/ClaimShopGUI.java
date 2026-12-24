@@ -4,7 +4,6 @@ import net.milkbowl.vault.economy.Economy;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Material;
-import org.bukkit.Statistic;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -81,15 +80,14 @@ public class ClaimShopGUI implements Listener {
                 )
         ));
 
-        // Playtime Info / Bonus
-        int playTicks = p.getStatistic(Statistic.PLAY_ONE_MINUTE);
-        int playHours = playTicks / (20 * 60 * 60);
+        // Playtime Rewards Button -> Opens PlaytimeManager GUI directly!
+        String formattedPlaytime = plugin.getPlaytimeManager().getFormattedPlaytime(p.getUniqueId());
         inv.setItem(16, createItem(
                 Material.CLOCK,
                 ChatColor.LIGHT_PURPLE + "Playtime Rewards",
                 List.of(
-                        ChatColor.GRAY + "Your Playtime: " + ChatColor.WHITE + playHours + " hours",
-                        ChatColor.DARK_GRAY + "Earn blocks as you play!"
+                        ChatColor.GRAY + "Your Playtime: " + ChatColor.WHITE + formattedPlaytime,
+                        ChatColor.YELLOW + "Click to open Playtime Rewards!"
                 )
         ));
 
@@ -115,6 +113,11 @@ public class ClaimShopGUI implements Listener {
         int slot = e.getRawSlot();
         if (slot == 22) {
             p.closeInventory();
+            return;
+        }
+
+        if (slot == 16) {
+            pluginInstance.getPlaytimeManager().openGUI(p, 0);
             return;
         }
 
