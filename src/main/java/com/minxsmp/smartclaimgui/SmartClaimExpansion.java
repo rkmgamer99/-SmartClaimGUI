@@ -25,7 +25,7 @@ public class SmartClaimExpansion extends PlaceholderExpansion {
 
     @Override
     public @NotNull String getVersion() {
-        return "2.2.0";
+        return "2.5.0";
     }
 
     @Override
@@ -63,6 +63,9 @@ public class SmartClaimExpansion extends PlaceholderExpansion {
                 if (p == null) return "0";
                 ClaimManager.Claim c = cm.getClaimAt(p.getLocation());
                 return c != null ? String.valueOf(c.area()) : "0";
+            }
+            case "playtime" -> {
+                return plugin.getPlaytimeManager().getFormattedPlaytime(offlinePlayer.getUniqueId());
             }
         }
         return null;
