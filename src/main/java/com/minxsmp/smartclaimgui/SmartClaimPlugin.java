@@ -24,7 +24,10 @@ import java.util.*;
 public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExecutor, TabCompleter {
 
     private ClaimManager claimManager;
+    private PlaytimeManager playtimeManager;
+    private TeleportManager teleportManager;
     private Economy economy = null;
+
     private final Map<UUID, String> lastClaimName = new HashMap<>();
     private final Map<UUID, BossBar> playerBars = new HashMap<>();
     private final Map<UUID, ClaimManager.Claim> editingClaim = new HashMap<>();
@@ -36,9 +39,13 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
         saveDefaultConfig();
         setupEconomy();
         this.claimManager = new ClaimManager(this);
-        getServer().getPluginManager().registerEvents(this, this);
+        this.playtimeManager = new PlaytimeManager(this);
+        this.teleportManager = new TeleportManager(this);
 
-        for (String cmdName : List.of("claim", "unclaim", "claimconfirm")) {
+        getServer().getPluginManager().registerEvents(this, this);
+        getServer().getPluginManager().registerEvents(new ClaimProtectionListener(this), this);
+
+        for (String cmdName : List.of("claim", "unclaim", "claimconfirm", "deleteclaim", "trust", "untrust", "containertrust", "claimban", "acb", "playtime")) {
             PluginCommand cmd = getCommand(cmdName);
             if (cmd != null) {
                 cmd.setExecutor(this);
@@ -51,7 +58,7 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
             getLogger().info("SmartClaimGUI PlaceholderAPI expansion registered for TAB!");
         }
 
-        getLogger().info("SmartClaimGUI v2.4.0 enabled!");
+        getLogger().info("SmartClaimGUI v2.5.0 enabled!");
     }
 
     private void setupEconomy() {
@@ -64,10 +71,19 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
         return economy;
     }
 
+    public PlaytimeManager getPlaytimeManager() {
+        return playtimeManager;
+    }
+
+    public TeleportManager getTeleportManager() {
+        return teleportManager;
+    }
+
     @Override
     public void onDisable() {
         for (BossBar bar : playerBars.values()) bar.removeAll();
         playerBars.clear();
+        if (playtimeManager != null) playtimeManager.saveData();
         if (claimManager != null) claimManager.saveData();
     }
 
@@ -84,14 +100,72 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
 
         String usedLabel = label.toLowerCase();
 
+        // Global Playtime commands (accessible anywhere on the server)
+        if (usedLabel.equals("playtime") || usedLabel.equals("playtimerewards") || usedLabel.equals("ptrewards")) {
+            playtimeManager.openGUI(p, 0);
+            return true;
+        }
+
+        if (usedLabel.equals("acb")) {
+            if (!p.hasPermission("smartclaim.admin")) {
+                p.sendMessage(ChatColor.RED + "You don't have permission!");
+                return true;
+            }
+            if (args.length < 2) {
+                p.sendMessage(ChatColor.YELLOW + "Usage: /acb <player> <amount>");
+                return true;
+            }
+            OfflinePlayer target = Bukkit.getOfflinePlayer(args[0]);
+            try {
+                int amount = Integer.parseInt(args[1]);
+                claimManager.addClaimBlocks(target.getUniqueId(), amount);
+                p.sendMessage(ChatColor.GREEN + "Added " + amount + " claim blocks to " + args[0] + ".");
+            } catch (NumberFormatException ex) {
+                p.sendMessage(ChatColor.RED + "Invalid number!");
+            }
+            return true;
+        }
+
         if (usedLabel.equals("claimconfirm")) {
             confirmUnclaim(p);
             return true;
         }
 
-        if (usedLabel.equals("unclaim") || usedLabel.equals("abandonclaim")) {
+        if (usedLabel.equals("unclaim") || usedLabel.equals("abandonclaim") || usedLabel.equals("deleteclaim")) {
             String nameArg = (args.length >= 1) ? args[0] : null;
             requestUnclaim(p, nameArg);
+            return true;
+        }
+
+        if (usedLabel.equals("trust") || usedLabel.equals("untrust") || usedLabel.equals("claimban") || usedLabel.equals("containertrust") || usedLabel.equals("ctrust")) {
+            if (args.length < 1) {
+                p.sendMessage(ChatColor.YELLOW + "Usage: /" + usedLabel + " <player>");
+                return true;
+            }
+            ClaimManager.Claim c = claimManager.getClaimAt(p.getLocation());
+            if (c == null || (!c.owner.equals(p.getUniqueId()) && !p.hasPermission("smartclaim.admin"))) {
+                p.sendMessage(ChatColor.RED + "Stand inside your own claim.");
+                return true;
+            }
+            OfflinePlayer target = Bukkit.getOfflinePlayer(args[0]);
+            if (usedLabel.equals("trust") || usedLabel.equals("containertrust") || usedLabel.equals("ctrust")) {
+                c.trusted.add(target.getUniqueId());
+                claimManager.saveData();
+                p.sendMessage(ChatColor.GREEN + "Trusted " + args[0] + " in " + c.name + ".");
+            } else if (usedLabel.equals("untrust")) {
+                c.trusted.remove(target.getUniqueId());
+                claimManager.saveData();
+                p.sendMessage(ChatColor.YELLOW + "Untrusted " + args[0] + " from " + c.name + ".");
+            } else {
+                if (target.getUniqueId().equals(c.owner)) {
+                    p.sendMessage(ChatColor.RED + "You cannot ban the owner!");
+                    return true;
+                }
+                c.banned.add(target.getUniqueId());
+                c.trusted.remove(target.getUniqueId());
+                claimManager.saveData();
+                p.sendMessage(ChatColor.RED + "Banned " + args[0] + " from " + c.name + ".");
+            }
             return true;
         }
 
@@ -102,7 +176,13 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
                 clearFakeBlocks(p);
                 p.sendMessage(ChatColor.GREEN + "Claimed 10x10 (100 blocks) as " + ChatColor.YELLOW + name + ChatColor.GREEN + "!");
                 ClaimManager.Claim c = claimManager.getClaimByName(p.getUniqueId(), name);
-                if (c != null) showClaimBorder(p, c, p.getLocation().getBlockY());
+                if (c != null) showClaimBorder(p, c, p.getLocation().getBlockY(), false);
+            } else if (res.startsWith("OVERLAP:")) {
+                String conflictName = res.substring(8);
+                ClaimManager.Claim overlap = claimManager.getAnyClaimByName(conflictName);
+                p.sendMessage(ChatColor.RED + "This area overlaps with claim " + ChatColor.YELLOW + conflictName + ChatColor.RED + "!");
+                p.sendMessage(ChatColor.GRAY + "Showing conflict border (Redstone corners, Netherite edges). Right-click with a Stick to clear.");
+                if (overlap != null) showClaimBorder(p, overlap, p.getLocation().getBlockY(), true);
             } else {
                 p.sendMessage(ChatColor.RED + res);
             }
@@ -114,15 +194,13 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
             case "shop" -> ClaimShopGUI.open(this, p);
 
             case "settings", "setting", "flags" -> {
-                ClaimManager.Claim target = (args.length >= 2)
-                        ? claimManager.getClaimByName(p.getUniqueId(), args[1])
-                        : claimManager.getClaimAt(p.getLocation());
+                ClaimManager.Claim target = claimManager.getClaimAt(p.getLocation());
                 if (target == null) {
-                    p.sendMessage(ChatColor.RED + "Stand inside your claim or use /claim settings <name>.");
+                    p.sendMessage(ChatColor.RED + "You must stand inside your own claim to open Settings!");
                     return true;
                 }
                 if (!target.owner.equals(p.getUniqueId()) && !p.hasPermission("smartclaim.admin")) {
-                    p.sendMessage(ChatColor.RED + "You don't own this claim!");
+                    p.sendMessage(ChatColor.RED + "Only the claim owner can open settings for this claim!");
                     return true;
                 }
                 editingClaim.put(p.getUniqueId(), target);
@@ -137,8 +215,7 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
                         return true;
                     }
                     ClaimManager.Claim c = owned.get(0);
-                    p.teleport(c.tpLocation);
-                    p.sendMessage(ChatColor.GREEN + "Teleported to claim " + ChatColor.YELLOW + c.name + ChatColor.GREEN + "!");
+                    teleportManager.startTeleport(p, c.tpLocation);
                     return true;
                 }
                 ClaimManager.Claim c = claimManager.getClaimByName(p.getUniqueId(), args[1]);
@@ -151,8 +228,7 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
                     p.sendMessage(ChatColor.RED + "You don't have permission to teleport to this claim!");
                     return true;
                 }
-                p.teleport(c.tpLocation);
-                p.sendMessage(ChatColor.GREEN + "Teleported to claim " + ChatColor.YELLOW + c.name + ChatColor.GREEN + "!");
+                teleportManager.startTeleport(p, c.tpLocation);
             }
 
             case "setspawn", "sethome" -> {
@@ -166,7 +242,7 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
                 p.sendMessage(ChatColor.GREEN + "Claim spawn/home teleport point updated for " + ChatColor.YELLOW + c.name + ChatColor.GREEN + "!");
             }
 
-            case "rename" -> {
+            case "rename", "setname" -> {
                 if (args.length < 3) {
                     p.sendMessage(ChatColor.YELLOW + "Usage: /claim rename <oldName> <newName>");
                     return true;
@@ -307,14 +383,15 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
                 p.sendMessage(ChatColor.GOLD + "=== SmartClaimGUI Commands ===");
                 p.sendMessage(ChatColor.YELLOW + "/claim" + ChatColor.GRAY + " - Instant 10x10 (100 blocks) claim");
                 p.sendMessage(ChatColor.YELLOW + "/claim shop" + ChatColor.GRAY + " - Open Claim Block Shop");
-                p.sendMessage(ChatColor.YELLOW + "/claim settings [name]" + ChatColor.GRAY + " - Open Settings GUI");
-                p.sendMessage(ChatColor.YELLOW + "/claim tp | home | spawn [name]" + ChatColor.GRAY + " - Teleport to your claim");
+                p.sendMessage(ChatColor.YELLOW + "/claim settings" + ChatColor.GRAY + " - Open Settings GUI (Inside own claim)");
+                p.sendMessage(ChatColor.YELLOW + "/claim tp | home | spawn [name]" + ChatColor.GRAY + " - 5s Countdown teleport");
                 p.sendMessage(ChatColor.YELLOW + "/claim setspawn | sethome" + ChatColor.GRAY + " - Set claim spawn/home point");
                 p.sendMessage(ChatColor.YELLOW + "/claim rename <old> <new>" + ChatColor.GRAY + " - Rename a claim");
                 p.sendMessage(ChatColor.YELLOW + "/claim members [name]" + ChatColor.GRAY + " - Show trusted members");
                 p.sendMessage(ChatColor.YELLOW + "/claim trust/untrust <player>" + ChatColor.GRAY + " - Manage members");
                 p.sendMessage(ChatColor.YELLOW + "/claim ban/unban <player>" + ChatColor.GRAY + " - Ban/unban players");
                 p.sendMessage(ChatColor.YELLOW + "/unclaim [name]" + ChatColor.GRAY + " - Request unclaim (use /claimconfirm)");
+                p.sendMessage(ChatColor.YELLOW + "/playtime" + ChatColor.GRAY + " - Open Playtime Rewards GUI");
                 p.sendMessage(ChatColor.YELLOW + "/claim info | list | blocks" + ChatColor.GRAY + " - View claim stats");
             }
         }
@@ -370,7 +447,9 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
         if (!(sender instanceof Player p)) return List.of();
         String usedAlias = alias.toLowerCase();
 
-        if (usedAlias.equals("claimconfirm")) return List.of();
+        if (usedAlias.equals("claimconfirm") || usedAlias.equals("playtime") || usedAlias.equals("playtimerewards") || usedAlias.equals("ptrewards")) {
+            return List.of();
+        }
 
         if (usedAlias.equals("unclaim") || usedAlias.equals("abandonclaim")) {
             if (args.length == 1) {
@@ -397,7 +476,7 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
         if (args.length == 2) {
             String sub = args[0].toLowerCase();
             String start = args[1].toLowerCase();
-            if (List.of("settings", "setting", "flags", "tp", "home", "spawn", "rename", "members", "unclaim", "abandon", "delete").contains(sub)) {
+            if (List.of("tp", "home", "spawn", "rename", "members", "unclaim", "abandon", "delete").contains(sub)) {
                 return claimManager.getClaimsByOwner(p.getUniqueId()).stream()
                         .map(c -> c.name)
                         .filter(n -> n.toLowerCase().startsWith(start))
@@ -429,20 +508,24 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
             if (claimManager.getPos1(id) != null || claimManager.getResizingClaim(id) != null) {
                 claimManager.clearSelection(id);
                 clearFakeBlocks(p);
-                p.sendMessage(ChatColor.YELLOW + "Selection cancelled! Diamond block cleared.");
+                p.sendMessage(ChatColor.YELLOW + "Selection cancelled! Fake blocks cleared.");
+                return;
+            }
+
+            if (shownFakeBlocks.containsKey(id) && !shownFakeBlocks.get(id).isEmpty()) {
+                clearFakeBlocks(p);
+                p.sendMessage(ChatColor.GRAY + "Claim border preview cleared.");
                 return;
             }
 
             ClaimManager.Claim c = claimManager.getClaimAt(loc);
             if (c == null) {
-                clearFakeBlocks(p);
-                p.sendMessage(ChatColor.GRAY + "This block is not claimed. Visuals cleared.");
+                p.sendMessage(ChatColor.GRAY + "This block is not claimed.");
             } else {
-                clearFakeBlocks(p);
                 p.sendMessage(ChatColor.YELLOW + "Claim: " + ChatColor.WHITE + c.name
                         + ChatColor.GRAY + " | Owner: " + ChatColor.GREEN + claimManager.ownerName(c.owner)
                         + ChatColor.GRAY + " | Size: " + ChatColor.AQUA + c.area() + " blocks");
-                showClaimBorder(p, c, loc.getBlockY());
+                showClaimBorder(p, c, loc.getBlockY(), false);
             }
             return;
         }
@@ -456,7 +539,13 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
                 clearFakeBlocks(p);
                 if (res.startsWith("RESIZED:")) {
                     p.sendMessage(ChatColor.GREEN + "Claim " + resizing.name + " resized to " + resizing.area() + " blocks!");
-                    showClaimBorder(p, resizing, loc.getBlockY());
+                    showClaimBorder(p, resizing, loc.getBlockY(), false);
+                } else if (res.startsWith("OVERLAP:")) {
+                    String conflictName = res.substring(8);
+                    ClaimManager.Claim overlap = claimManager.getAnyClaimByName(conflictName);
+                    p.sendMessage(ChatColor.RED + "Resize overlaps with claim " + ChatColor.YELLOW + conflictName + ChatColor.RED + "!");
+                    p.sendMessage(ChatColor.GRAY + "Showing conflict border (Redstone corners, Netherite edges). Right-click with a Stick to clear.");
+                    if (overlap != null) showClaimBorder(p, overlap, loc.getBlockY(), true);
                 } else {
                     p.sendMessage(ChatColor.RED + res);
                 }
@@ -488,7 +577,13 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
                     String name = res.substring(8);
                     p.sendMessage(ChatColor.GREEN + "Created claim " + ChatColor.YELLOW + name + ChatColor.GREEN + "!");
                     ClaimManager.Claim c = claimManager.getClaimByName(id, name);
-                    if (c != null) showClaimBorder(p, c, loc.getBlockY());
+                    if (c != null) showClaimBorder(p, c, loc.getBlockY(), false);
+                } else if (res.startsWith("OVERLAP:")) {
+                    String conflictName = res.substring(8);
+                    ClaimManager.Claim overlap = claimManager.getAnyClaimByName(conflictName);
+                    p.sendMessage(ChatColor.RED + "This area overlaps with claim " + ChatColor.YELLOW + conflictName + ChatColor.RED + "!");
+                    p.sendMessage(ChatColor.GRAY + "Showing conflict border (Redstone corners, Netherite edges). Right-click with a Stick to clear.");
+                    if (overlap != null) showClaimBorder(p, overlap, loc.getBlockY(), true);
                 } else {
                     p.sendMessage(ChatColor.RED + res);
                 }
@@ -501,14 +596,20 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
         if (!(e.getWhoClicked() instanceof Player p)) return;
         String title = ChatColor.stripColor(e.getView().getTitle());
 
-        boolean isSmartGui = title.contains("Claim Shop") || title.contains("Playtime")
+        if (title.startsWith(PlaytimeManager.GUI_PREFIX)) {
+            e.setCancelled(true);
+            playtimeManager.handleClick(p, e.getRawSlot());
+            return;
+        }
+
+        boolean isSmartGui = title.contains("Claim Shop")
                 || title.startsWith("Settings: ") || title.startsWith("Members: ")
                 || title.startsWith("Bans: ") || title.equals("My Claims");
 
         if (!isSmartGui) return;
         e.setCancelled(true);
 
-        if (title.contains("Claim Shop") || title.contains("Playtime")) return;
+        if (title.contains("Claim Shop")) return;
 
         ClaimManager.Claim c = editingClaim.get(p.getUniqueId());
         if (c == null || e.getCurrentItem() == null || e.getCurrentItem().getItemMeta() == null) return;
@@ -524,8 +625,7 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
         if (slot == 3) { SettingsGUI.openBans(this, p, c); return; }
         if (slot == 4) {
             p.closeInventory();
-            p.teleport(c.tpLocation);
-            p.sendMessage(ChatColor.GREEN + "Teleported to claim " + ChatColor.YELLOW + c.name + ChatColor.GREEN + "!");
+            teleportManager.startTeleport(p, c.tpLocation);
             return;
         }
         if (slot == 5) {
@@ -562,7 +662,7 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
     @EventHandler
     public void onInventoryDrag(InventoryDragEvent e) {
         String title = ChatColor.stripColor(e.getView().getTitle());
-        if (title.contains("Claim Shop") || title.contains("Playtime")
+        if (title.contains("Claim Shop") || title.startsWith(PlaytimeManager.GUI_PREFIX)
                 || title.startsWith("Settings: ") || title.startsWith("Members: ")
                 || title.startsWith("Bans: ") || title.equals("My Claims")) {
             e.setCancelled(true);
@@ -626,6 +726,7 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
         editingClaim.remove(id);
         shownFakeBlocks.remove(id);
         pendingUnclaim.remove(id);
+        if (teleportManager != null) teleportManager.cancelTeleport(e.getPlayer());
         BossBar bar = playerBars.remove(id);
         if (bar != null) bar.removeAll();
     }
@@ -646,26 +747,29 @@ public class SmartClaimPlugin extends JavaPlugin implements Listener, CommandExe
         }
     }
 
-    private void showClaimBorder(Player p, ClaimManager.Claim c, int baseY) {
+    private void showClaimBorder(Player p, ClaimManager.Claim c, int baseY, boolean conflict) {
         World w = Bukkit.getWorld(c.world);
         if (w == null) return;
+
+        Material cornerMat = conflict ? Material.REDSTONE_BLOCK : Material.GLOWSTONE;
+        Material edgeMat = conflict ? Material.NETHERITE_BLOCK : Material.GOLD_BLOCK;
 
         int[][] corners = {
                 {c.minX, c.minZ}, {c.minX, c.maxZ},
                 {c.maxX, c.minZ}, {c.maxX, c.maxZ}
         };
         for (int[] pt : corners) {
-            sendFakeBlock(p, findSurfaceBlock(w, pt[0], pt[1], baseY), Material.GLOWSTONE);
+            sendFakeBlock(p, findSurfaceBlock(w, pt[0], pt[1], baseY), cornerMat);
         }
 
         int step = Math.max(2, (Math.max(c.maxX - c.minX, c.maxZ - c.minZ) > 30) ? 4 : 2);
         for (int x = c.minX + 1; x < c.maxX; x += step) {
-            sendFakeBlock(p, findSurfaceBlock(w, x, c.minZ, baseY), Material.GOLD_BLOCK);
-            sendFakeBlock(p, findSurfaceBlock(w, x, c.maxZ, baseY), Material.GOLD_BLOCK);
+            sendFakeBlock(p, findSurfaceBlock(w, x, c.minZ, baseY), edgeMat);
+            sendFakeBlock(p, findSurfaceBlock(w, x, c.maxZ, baseY), edgeMat);
         }
         for (int z = c.minZ + 1; z < c.maxZ; z += step) {
-            sendFakeBlock(p, findSurfaceBlock(w, c.minX, z, baseY), Material.GOLD_BLOCK);
-            sendFakeBlock(p, findSurfaceBlock(w, c.maxX, z, baseY), Material.GOLD_BLOCK);
+            sendFakeBlock(p, findSurfaceBlock(w, c.minX, z, baseY), edgeMat);
+            sendFakeBlock(p, findSurfaceBlock(w, c.maxX, z, baseY), edgeMat);
         }
     }
 
