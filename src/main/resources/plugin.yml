@@ -1,8 +1,8 @@
 name: SmartClaimGUI
-version: 2.4.0
+version: 2.5.0
 main: com.minxsmp.smartclaimgui.SmartClaimPlugin
 api-version: '1.21'
-softdepend: [PlaceholderAPI, Vault]
+softdepend: [PlaceholderAPI, Vault, WorldGuard]
 
 commands:
   claim:
@@ -24,6 +24,10 @@ commands:
   untrust:
     description: Remove trust from a player in your current claim
     usage: /untrust <player>
+  containertrust:
+    description: Give container-only trust to a player in your current claim
+    aliases: [ctrust]
+    usage: /containertrust <player>
   claimban:
     description: Ban a player from entering your claim
     usage: /claimban <player>
